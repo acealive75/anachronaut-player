@@ -112,7 +112,7 @@ const char* descriptor_features[] = {
 const clap_plugin_descriptor plugin_descriptor = {
     CLAP_VERSION_INIT,
     "com.anachronaut.player",
-    "Anachronaut Player",
+    "Anachronaut SFZ Player (Andreas Kleinwächter)",
     "Andreas Kleinwächter",
     "https://github.com/acealive75/anachronaut-player",
     "",

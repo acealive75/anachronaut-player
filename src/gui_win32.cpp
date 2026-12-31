@@ -138,11 +138,9 @@ public:
         (void)ensure_window(static_cast<HWND>(window.win32), true);
     }
 
-    void suggest_title(const char* title) noexcept override {
-        if (hwnd_ == nullptr)
-            return;
-        const std::wstring wide = wide_from_utf8(title);
-        SetWindowTextW(hwnd_, wide.empty() ? L"Anachronaut Player" : wide.c_str());
+    void suggest_title(const char*) noexcept override {
+        if (hwnd_ != nullptr)
+            SetWindowTextW(hwnd_, L"Anachronaut Player");
     }
 
     bool show() noexcept override {

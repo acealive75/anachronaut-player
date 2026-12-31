@@ -253,7 +253,9 @@ void test_factory_and_metadata() {
     require(factory != nullptr && factory->get_plugin_count(factory) == 1, "factory count");
     const auto* descriptor = factory->get_plugin_descriptor(factory, 0);
     require(descriptor != nullptr && std::string(descriptor->id) == "com.anachronaut.player", "descriptor id");
-    require(std::string(descriptor->name) == "Anachronaut Player", "descriptor name");
+    require(std::string(descriptor->name) == "Anachronaut SFZ Player (Andreas Kleinwächter)",
+        "descriptor name");
+    require(std::string(descriptor->vendor) == "Andreas Kleinwächter", "descriptor vendor");
 
     HostContext context;
     clap_host host = make_host(context);
