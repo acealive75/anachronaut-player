@@ -1,11 +1,116 @@
 # Anachronaut Player
 
-Ein natives CLAP-Plug-in für Windows 11 und REAPER 7, das SFZ-Soundfonts als Sample-Instrument abspielt.
+Anachronaut Player ist ein natives CLAP-Instrument für Windows 11 und REAPER 7. Die erste Version spielt SFZ-Instrumente mit WAV-Samples ab, unterstützt Round Robin und bietet große Attack-/Release-Regler in einem schlichten dunklen Orange-Design.
 
-## Aktueller Projektstand
+**SF2 ist in dieser Version nicht enthalten.** Es handelt sich außerdem um einen bewusst begrenzten SFZ-Player, nicht um eine vollständige Implementierung jedes SFZ-Opcodes.
 
-Das Repository wird gerade initialisiert. Der erste Entwicklungs-Meilenstein umfasst das Laden von SFZ-Dateien und referenzierten WAV-Samples, Round Robin, Attack-/Release-Regler sowie eine skalierbare Win32-Oberfläche im dunklen Orange-Design.
+## Funktionen der ersten Version
 
-SF2 ist vorerst **nicht** Bestandteil des Projekts.
+- SFZ-Dateien und referenzierte WAV-Samples von der Festplatte laden
+- Relative Sample-Pfade, `default_path`, Anführungszeichen und Leerzeichen in Dateinamen
+- Key-/Velocity-Bereiche, `pitch_keycenter`, `transpose`, `tune` und `volume`
+- `ampeg_attack` und `ampeg_release`
+- Round Robin über `seq_length` und `seq_position`
+- Loops: `no_loop`, `one_shot`, `loop_continuous` und `loop_sustain`
+- Bis zu 64 Stimmen und 64 unabhängige Round-Robin-Gruppen
+- Stereo-Audioausgabe, CLAP- und MIDI-Noten
+- Attack- und Release-Offset in Millisekunden, auch während des Spielens veränderbar
+- Speichern des SFZ-Pfads und der Reglerwerte im REAPER-Projekt über CLAP-State
+- Skalierbare Win32-Oberfläche mit Dateidialog
 
-Die vollständigen Build-, Installations- und Kompatibilitätshinweise werden mit der ersten lauffähigen Version ergänzt.
+Die Attack-/Release-Regler addieren ihre Zeit zu den Werten aus der SFZ-Datei. `Attack +` reicht von 0 bis 2000 ms, `Release +` von 0 bis 5000 ms. Doppelklick setzt einen Regler auf 0. Das Mausrad verändert ihn um 10 ms, mit Shift um 1 ms.
+
+## Unterstützte WAV-Formate
+
+- RIFF/WAVE, mono oder stereo
+- PCM mit 16, 24 oder 32 Bit
+- IEEE Float mit 32 oder 64 Bit
+- Extensible-WAV mit PCM-Subformat
+- Sample-Raten von 1 bis 384000 Hz
+- Maximal 512 MiB pro WAV-Datei
+
+RF64, Wave64, komprimierte Formate, PCM8 und mehr als zwei Kanäle werden nicht unterstützt.
+
+## Wichtig: SFZ-Grenzen
+
+Diese Version ist für übersichtliche SFZ-Instrumente gedacht. Nicht implementiert sind unter anderem:
+
+- SF2 und andere Soundfont-Formate
+- generierte Samples wie `sample=*sine` und SFZ-`#include`-Dateien
+- Filter, LFOs, zusätzliche Hüllkurven, Effekte und Modulationsmatrix
+- `ampeg_decay`, `ampeg_sustain`, `ampeg_hold` und weitere Hüllkurven-Parameter
+- Sample-Offsets, alternative Endpunkte, Release-Trigger und Crossfades
+- `group`/`off_by`-Logik, spezielle Trigger-Bedingungen und viele weitere SFZ-Opcodes
+- die vollständige Round-Robin-Semantik aller SFZ-Player
+
+Unbekannte Opcodes werden nicht ausgewertet. Round Robin wird vereinfacht über Sequenzlänge und Key-Bereich gruppiert; Velocity-Layer an derselben Sequenzposition können gemeinsam spielen. Bei `seq_length > 1` wird `seq_position=0` übersprungen. Bitte teste dein konkretes SFZ deshalb zuerst in REAPER.
+
+Beim Laden während der Audio-Wiedergabe wird ein Neustart des Plug-ins beim Host angefordert. Das ist notwendig, damit die Sample-Daten nicht gleichzeitig vom Audio-Thread und vom Lade-Thread verändert werden. In REAPER kann dabei kurz die Wiedergabe unterbrochen werden.
+
+Der gespeicherte Projekt-State enthält den **Pfad** zur SFZ-Datei, nicht die Samples selbst. Verschiebst du SFZ oder WAV-Dateien, muss der Pfad im Projekt entsprechend wieder stimmen.
+
+## Voraussetzungen unter Windows 11
+
+Du brauchst:
+
+1. Visual Studio 2026 Community mit der Workload **Desktopentwicklung mit C++** (MSVC und Windows SDK)
+2. CMake
+3. Git
+4. REAPER 7
+
+Beim ersten CMake-Lauf wird das CLAP SDK 1.2.2 automatisch heruntergeladen. Dafür ist eine Internetverbindung nötig.
+
+## Build auf deinem PC
+
+Öffne die **Developer Command Prompt for VS 2026**. Wenn du den aktuellen Entwicklungsbranch testen möchtest:
+
+```bat
+cd /d K:\
+git clone https://github.com/acealive75/anachronaut-player.git
+cd /d K:\anachronaut-player
+git checkout vibe/sfz-player-53d9b8
+cmake -S . -B build -A x64
+cmake --build build --config Release --parallel
+ctest --test-dir build -C Release --output-on-failure
+```
+
+Nach einem Merge in `main` kannst du statt des Branches einfach den Standardbranch verwenden. Das Ergebnis liegt unter:
+
+```text
+K:\anachronaut-player\build\Release\anachronaut.clap
+```
+
+## Installation für REAPER
+
+Im gleichen Entwickler-Eingabefenster:
+
+```bat
+if not exist "%LOCALAPPDATA%\Programs\Common\CLAP" mkdir "%LOCALAPPDATA%\Programs\Common\CLAP"
+copy /y "K:\anachronaut-player\build\Release\anachronaut.clap" "%LOCALAPPDATA%\Programs\Common\CLAP\anachronaut.clap"
+```
+
+Danach:
+
+1. REAPER neu starten.
+2. Falls das Plug-in nicht erscheint, in den REAPER-Einstellungen den CLAP-Plug-in-Scan beziehungsweise Cache neu ausführen.
+3. Eine Instrumentenspur erstellen und **Anachronaut Player** als FX laden.
+4. Im Plug-in-Fenster **SFZ LADEN …** wählen und eine `.sfz`-Datei öffnen.
+5. MIDI-Noten auf der Spur abspielen.
+
+Die Installationsdatei liegt dann typischerweise unter:
+
+```text
+C:\Users\<dein-benutzername>\AppData\Local\Programs\Common\CLAP\anachronaut.clap
+```
+
+## Tests und Entwicklung
+
+Die Tests decken den SFZ-Parser, WAV-Formate, Round Robin, Loops, Hüllkurven, Stimmenbegrenzung, CLAP-Metadaten, MIDI-/CLAP-Noten, sample-genaue Verarbeitung, State sowie Parameter-Übertragung ab.
+
+Unter Linux ist die Oberfläche bewusst nur ein Stub; der Windows-Build enthält die echte Win32-Oberfläche. Die GitHub-Actions führen Builds und Tests mit MSVC unter Windows und mit GNU C++ unter Linux aus.
+
+Ein offizieller `clap-validator`-Lauf und ein praktischer Test in deiner REAPER-Installation sind separat durchzuführen. Die automatisierten Tests ersetzen diesen Praxis-Test nicht.
+
+## Drittanbieter
+
+Das CLAP SDK 1.2.2 steht unter der MIT-Lizenz. Siehe `THIRD_PARTY_NOTICES.md` und `CLAP-LICENSE.txt`.

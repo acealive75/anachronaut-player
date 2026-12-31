@@ -1,0 +1,402 @@
+#include "plugin.h"
+
+#include <clap/clap.h>
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <limits>
+#include <string>
+#include <vector>
+
+extern "C" const clap_plugin_entry clap_entry;
+
+namespace {
+
+using namespace anachronaut;
+
+void require(bool condition, const char* message) {
+    if (!condition) {
+        std::cerr << "FAILED: " << message << '\n';
+        std::exit(1);
+    }
+}
+
+struct HostContext {
+    int restart_requests = 0;
+    int callbacks = 0;
+    int flushes = 0;
+};
+
+const void* CLAP_ABI host_get_extension(const clap_host*, const char*) {
+    return nullptr;
+}
+
+void CLAP_ABI host_request_restart(const clap_host* host) {
+    static_cast<HostContext*>(host->host_data)->restart_requests++;
+}
+
+void CLAP_ABI host_request_callback(const clap_host* host) {
+    static_cast<HostContext*>(host->host_data)->callbacks++;
+}
+
+clap_host make_host(HostContext& context) {
+    clap_host host{};
+    host.clap_version = CLAP_VERSION_INIT;
+    host.host_data = &context;
+    host.name = "Anachronaut tests";
+    host.vendor = "Anachronaut";
+    host.url = "https://github.com/acealive75/anachronaut-player";
+    host.version = "1";
+    host.get_extension = &host_get_extension;
+    host.request_restart = &host_request_restart;
+    host.request_callback = &host_request_callback;
+    return host;
+}
+
+void write_u16(std::ostream& stream, std::uint16_t value) {
+    const char bytes[] = {static_cast<char>(value), static_cast<char>(value >> 8)};
+    stream.write(bytes, 2);
+}
+
+void write_u32(std::ostream& stream, std::uint32_t value) {
+    const char bytes[] = {
+        static_cast<char>(value), static_cast<char>(value >> 8),
+        static_cast<char>(value >> 16), static_cast<char>(value >> 24)
+    };
+    stream.write(bytes, 4);
+}
+
+void write_test_wav(const std::filesystem::path& path, const std::vector<float>& samples) {
+    std::ofstream stream(path, std::ios::binary);
+    stream.write("RIFF", 4);
+    write_u32(stream, static_cast<std::uint32_t>(36 + samples.size() * 2));
+    stream.write("WAVEfmt ", 8);
+    write_u32(stream, 16);
+    write_u16(stream, 1);
+    write_u16(stream, 1);
+    write_u32(stream, 1000);
+    write_u32(stream, 2000);
+    write_u16(stream, 2);
+    write_u16(stream, 16);
+    stream.write("data", 4);
+    write_u32(stream, static_cast<std::uint32_t>(samples.size() * 2));
+    for (float sample : samples) {
+        const auto value = static_cast<std::int16_t>(std::lround(sample * 32767.0f));
+        write_u16(stream, static_cast<std::uint16_t>(value));
+    }
+}
+
+std::filesystem::path make_instrument(const std::filesystem::path& directory,
+                                      const std::string& name, float value) {
+    std::filesystem::create_directories(directory);
+    const auto wav = directory / (name + ".wav");
+    const auto sfz = directory / (name + ".sfz");
+    write_test_wav(wav, std::vector<float>(64, value));
+    std::ofstream stream(sfz);
+    stream << "<region> key=60 sample=" << wav.filename().string() << "\n";
+    return sfz;
+}
+
+struct InputEvents {
+    std::vector<const clap_event_header*> events;
+
+    static std::uint32_t CLAP_ABI size(const clap_input_events* list) {
+        return static_cast<std::uint32_t>(static_cast<const InputEvents*>(list->ctx)->events.size());
+    }
+
+    static const clap_event_header* CLAP_ABI get(const clap_input_events* list, std::uint32_t index) {
+        return static_cast<const InputEvents*>(list->ctx)->events[index];
+    }
+
+    clap_input_events interface() {
+        clap_input_events result{};
+        result.ctx = this;
+        result.size = &size;
+        result.get = &get;
+        return result;
+    }
+};
+
+struct SentEvent {
+    std::uint16_t type = 0;
+    std::uint32_t time = 0;
+    clap_id param_id = 0;
+    double value = 0.0;
+};
+
+struct OutputEvents {
+    std::vector<SentEvent> events;
+    int failures_before_success = 0;
+
+    static bool CLAP_ABI try_push(const clap_output_events* list, const clap_event_header* header) {
+        auto& self = *static_cast<OutputEvents*>(list->ctx);
+        if (self.failures_before_success > 0) {
+            self.failures_before_success--;
+            return false;
+        }
+        SentEvent sent;
+        sent.type = header->type;
+        sent.time = header->time;
+        if (header->type == CLAP_EVENT_PARAM_VALUE && header->size >= sizeof(clap_event_param_value)) {
+            const auto& event = *reinterpret_cast<const clap_event_param_value*>(header);
+            sent.param_id = event.param_id;
+            sent.value = event.value;
+        } else if ((header->type == CLAP_EVENT_PARAM_GESTURE_BEGIN ||
+                    header->type == CLAP_EVENT_PARAM_GESTURE_END) &&
+                   header->size >= sizeof(clap_event_param_gesture)) {
+            sent.param_id = reinterpret_cast<const clap_event_param_gesture*>(header)->param_id;
+        }
+        self.events.push_back(sent);
+        return true;
+    }
+
+    clap_output_events interface() {
+        clap_output_events result{};
+        result.ctx = this;
+        result.try_push = &try_push;
+        return result;
+    }
+};
+
+struct MemoryStream {
+    std::vector<std::uint8_t> data;
+    std::size_t position = 0;
+    std::size_t max_chunk = std::numeric_limits<std::size_t>::max();
+
+    static std::int64_t CLAP_ABI write(const clap_ostream* stream, const void* buffer, std::uint64_t size) {
+        auto& self = *static_cast<MemoryStream*>(stream->ctx);
+        const std::size_t count = static_cast<std::size_t>(std::min<std::uint64_t>(size, self.max_chunk));
+        const auto* bytes = static_cast<const std::uint8_t*>(buffer);
+        self.data.insert(self.data.end(), bytes, bytes + count);
+        return static_cast<std::int64_t>(count);
+    }
+
+    static std::int64_t CLAP_ABI read(const clap_istream* stream, void* buffer, std::uint64_t size) {
+        auto& self = *static_cast<MemoryStream*>(stream->ctx);
+        if (self.position >= self.data.size())
+            return 0;
+        const std::size_t count = static_cast<std::size_t>(std::min<std::uint64_t>(
+            std::min<std::uint64_t>(size, self.max_chunk), self.data.size() - self.position));
+        std::memcpy(buffer, self.data.data() + self.position, count);
+        self.position += count;
+        return static_cast<std::int64_t>(count);
+    }
+
+    clap_ostream output() {
+        clap_ostream result{};
+        result.ctx = this;
+        result.write = &write;
+        return result;
+    }
+
+    clap_istream input() {
+        clap_istream result{};
+        result.ctx = this;
+        result.read = &read;
+        return result;
+    }
+};
+
+struct AudioFixture {
+    static constexpr std::uint32_t frames = 16;
+    std::array<float, frames> left{};
+    std::array<float, frames> right{};
+    std::array<float*, 2> channels{left.data(), right.data()};
+    clap_audio_buffer buffer{};
+    clap_process process{};
+
+    AudioFixture() {
+        buffer.data32 = channels.data();
+        buffer.channel_count = 2;
+        process.steady_time = 0;
+        process.frames_count = frames;
+        process.audio_outputs = &buffer;
+        process.audio_outputs_count = 1;
+    }
+};
+
+const clap_plugin_params* params_for(const clap_plugin* plugin) {
+    return static_cast<const clap_plugin_params*>(plugin->get_extension(plugin, CLAP_EXT_PARAMS));
+}
+
+const clap_plugin_state* state_for(const clap_plugin* plugin) {
+    return static_cast<const clap_plugin_state*>(plugin->get_extension(plugin, CLAP_EXT_STATE));
+}
+
+void test_factory_and_metadata() {
+    require(clap_entry.init("test") == true, "entry init");
+    const auto* factory = static_cast<const clap_plugin_factory*>(clap_entry.get_factory(CLAP_PLUGIN_FACTORY_ID));
+    require(factory != nullptr && factory->get_plugin_count(factory) == 1, "factory count");
+    const auto* descriptor = factory->get_plugin_descriptor(factory, 0);
+    require(descriptor != nullptr && std::string(descriptor->id) == "com.anachronaut.player", "descriptor id");
+    require(std::string(descriptor->name) == "Anachronaut Player", "descriptor name");
+
+    HostContext context;
+    clap_host host = make_host(context);
+    const clap_plugin* plugin = factory->create_plugin(factory, &host, descriptor->id);
+    require(plugin != nullptr && plugin->init(plugin), "factory create and init");
+    const auto* params = params_for(plugin);
+    require(params != nullptr && params->count(plugin) == 2, "parameter count");
+    clap_param_info info{};
+    require(params->get_info(plugin, 0, &info) && info.id == 1 && info.max_value == 2000.0, "attack info");
+    require(params->get_info(plugin, 1, &info) && info.id == 2 && info.max_value == 5000.0, "release info");
+    char text[64]{};
+    require(params->value_to_text(plugin, 1, 12.4, text, sizeof(text)) && std::string(text) == "12 ms", "parameter text");
+    double value = 0.0;
+    require(params->text_to_value(plugin, 1, " 25 ms ", &value) && value == 25.0, "parameter parse");
+    require(!params->text_to_value(plugin, 1, "not a number", &value), "invalid parameter parse");
+
+    const auto* audio = static_cast<const clap_plugin_audio_ports*>(plugin->get_extension(plugin, CLAP_EXT_AUDIO_PORTS));
+    require(audio != nullptr && audio->count(plugin, true) == 0 && audio->count(plugin, false) == 1, "audio port count");
+    clap_audio_port_info audio_info{};
+    require(audio->get(plugin, 0, false, &audio_info) && audio_info.channel_count == 2, "stereo output");
+    const auto* notes = static_cast<const clap_plugin_note_ports*>(plugin->get_extension(plugin, CLAP_EXT_NOTE_PORTS));
+    require(notes != nullptr && notes->count(plugin, true) == 1 && notes->count(plugin, false) == 0, "note port count");
+    clap_note_port_info note_info{};
+    require(notes->get(plugin, 0, true, &note_info) && note_info.preferred_dialect == CLAP_NOTE_DIALECT_MIDI, "MIDI preference");
+    plugin->destroy(plugin);
+    clap_entry.deinit();
+}
+
+void test_processing_and_state() {
+    const auto directory = std::filesystem::temp_directory_path() / "anachronaut-plugin-test-data";
+    const auto first_sfz = make_instrument(directory, "first", 0.5f);
+    const auto second_sfz = make_instrument(directory, "second", 0.25f);
+    HostContext context;
+    clap_host host = make_host(context);
+    Plugin plugin(&host);
+    require(plugin.init(), "plugin init");
+    const clap_plugin* interface = plugin.plugin_interface();
+    require(interface->activate(interface, 1000.0, 1, 64), "activate");
+    require(plugin.load_sfz_file(first_sfz.string()), "load first SFZ");
+    require(interface->start_processing(interface), "start processing");
+
+    clap_event_note note{};
+    note.header.size = sizeof(note);
+    note.header.space_id = CLAP_CORE_EVENT_SPACE_ID;
+    note.header.type = CLAP_EVENT_NOTE_ON;
+    note.header.time = 2;
+    note.note_id = 7;
+    note.port_index = 0;
+    note.channel = 0;
+    note.key = 60;
+    note.velocity = 1.0;
+    InputEvents input;
+    input.events.push_back(&note.header);
+    auto input_interface = input.interface();
+    AudioFixture audio;
+    audio.process.in_events = &input_interface;
+    OutputEvents output;
+    auto output_interface = output.interface();
+    audio.process.out_events = &output_interface;
+    require(interface->process(interface, &audio.process) == CLAP_PROCESS_CONTINUE, "process note on");
+    require(audio.left[0] == 0.0f && audio.left[1] == 0.0f && audio.left[2] != 0.0f, "sample accurate note on");
+    require(audio.left[3] == audio.right[3], "stereo rendering");
+
+    note.header.type = CLAP_EVENT_NOTE_OFF;
+    note.header.time = 4;
+    note.velocity = 0.0;
+    audio.process.steady_time = AudioFixture::frames;
+    std::fill(audio.left.begin(), audio.left.end(), 99.0f);
+    std::fill(audio.right.begin(), audio.right.end(), 99.0f);
+    require(interface->process(interface, &audio.process) == CLAP_PROCESS_CONTINUE, "process note off");
+    require(audio.left[0] != 0.0f && audio.left[3] != 0.0f && audio.left[4] == 0.0f, "sample accurate note off");
+
+    clap_event_midi midi{};
+    midi.header.size = sizeof(midi);
+    midi.header.space_id = CLAP_CORE_EVENT_SPACE_ID;
+    midi.header.type = CLAP_EVENT_MIDI;
+    midi.header.time = 0;
+    midi.port_index = 0;
+    midi.data[0] = 0x90;
+    midi.data[1] = 60;
+    midi.data[2] = 100;
+    input.events.clear();
+    input.events.push_back(&midi.header);
+    audio.process.steady_time = 2 * AudioFixture::frames;
+    require(interface->process(interface, &audio.process) == CLAP_PROCESS_CONTINUE, "process MIDI");
+    require(audio.left[0] != 0.0f, "MIDI note on");
+
+    plugin.set_parameter_from_gui(ParamId::attack_offset, 25.0);
+    plugin.set_parameter_from_gui(ParamId::release_offset, 50.0);
+    const auto* state = state_for(interface);
+    require(state != nullptr, "state extension");
+    MemoryStream saved;
+    saved.max_chunk = 3;
+    auto saved_output = saved.output();
+    require(state->save(interface, &saved_output) && saved.data.size() > 28, "state save partial writes");
+
+    Plugin restored(&host);
+    require(restored.init(), "restored init");
+    const clap_plugin* restored_interface = restored.plugin_interface();
+    const auto* restored_state = state_for(restored_interface);
+    MemoryStream loaded = saved;
+    loaded.position = 0;
+    loaded.max_chunk = 2;
+    auto loaded_input = loaded.input();
+    require(restored_state->load(restored_interface, &loaded_input), "state load partial reads");
+    require(restored.parameter_value(ParamId::attack_offset) == 25.0 &&
+            restored.parameter_value(ParamId::release_offset) == 50.0, "state parameter restore");
+    require(std::string(restored.loaded_name()) == "first", "state instrument restore");
+
+    interface->stop_processing(interface);
+    interface->deactivate(interface);
+}
+
+void test_pending_load_and_parameter_retry() {
+    const auto directory = std::filesystem::temp_directory_path() / "anachronaut-plugin-test-data";
+    const auto first_sfz = make_instrument(directory, "first", 0.5f);
+    const auto second_sfz = make_instrument(directory, "second", 0.25f);
+    HostContext context;
+    clap_host host = make_host(context);
+    Plugin plugin(&host);
+    require(plugin.init(), "pending plugin init");
+    const clap_plugin* interface = plugin.plugin_interface();
+    require(interface->activate(interface, 1000.0, 1, 64), "pending activate");
+    require(plugin.load_sfz_file(first_sfz.string()), "pending first load");
+    require(interface->start_processing(interface), "pending start");
+    require(plugin.load_sfz_file(second_sfz.string()), "pending second load");
+    require(context.restart_requests == 1, "restart requested");
+    require(std::string(plugin.status_text()).find("Neustart") != std::string::npos, "pending status");
+    interface->stop_processing(interface);
+    interface->deactivate(interface);
+    require(interface->activate(interface, 1000.0, 1, 64), "reactivate");
+    require(std::string(plugin.loaded_name()) == "second", "pending instrument activated");
+    require(interface->start_processing(interface), "pending restart processing");
+
+    OutputEvents output;
+    output.failures_before_success = 1;
+    auto output_interface = output.interface();
+    const auto* params = params_for(interface);
+    plugin.begin_parameter_gesture(ParamId::attack_offset);
+    plugin.set_parameter_from_gui(ParamId::attack_offset, 75.0);
+    plugin.end_parameter_gesture(ParamId::attack_offset);
+    params->flush(interface, nullptr, &output_interface);
+    require(output.events.empty(), "failed output remains queued");
+    params->flush(interface, nullptr, &output_interface);
+    require(output.events.size() == 3, "gesture and value delivered");
+    require(output.events[0].type == CLAP_EVENT_PARAM_GESTURE_BEGIN &&
+            output.events[1].type == CLAP_EVENT_PARAM_VALUE &&
+            output.events[2].type == CLAP_EVENT_PARAM_GESTURE_END, "gesture order");
+    require(output.events[1].value == 75.0, "GUI value delivered");
+    interface->stop_processing(interface);
+    interface->deactivate(interface);
+}
+
+}
+
+int main() {
+    test_factory_and_metadata();
+    test_processing_and_state();
+    test_pending_load_and_parameter_retry();
+    std::cout << "All Anachronaut plug-in tests passed\n";
+    return 0;
+}

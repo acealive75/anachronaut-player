@@ -1,0 +1,490 @@
+#include "sfz.h"
+
+#include <algorithm>
+#include <cctype>
+#include <cerrno>
+#include <cmath>
+#include <cstdlib>
+#include <fstream>
+#include <limits>
+#include <map>
+#include <utility>
+
+namespace anachronaut {
+namespace {
+
+using Values = std::map<std::string, std::string>;
+constexpr std::uint64_t max_sfz_bytes = 16ull * 1024ull * 1024ull;
+constexpr std::size_t max_round_robin_groups = 64;
+
+std::string lower(std::string value) {
+    std::transform(value.begin(), value.end(), value.begin(), [](unsigned char c) {
+        return static_cast<char>(std::tolower(c));
+    });
+    return value;
+}
+
+std::string trim(const std::string& value) {
+    std::size_t first = 0;
+    while (first < value.size() && std::isspace(static_cast<unsigned char>(value[first])) != 0)
+        ++first;
+    std::size_t last = value.size();
+    while (last > first && std::isspace(static_cast<unsigned char>(value[last - 1])) != 0)
+        --last;
+    return value.substr(first, last - first);
+}
+
+std::vector<std::string> split_header_fragments(const std::string& line) {
+    std::vector<std::string> fragments;
+    std::size_t start = 0;
+    bool quoted = false;
+    for (std::size_t i = 0; i < line.size(); ++i) {
+        const char c = line[i];
+        if (c == '"')
+            quoted = !quoted;
+        if (!quoted && c == '/' && i + 1 < line.size() && line[i + 1] == '/')
+            break;
+        if (!quoted && c == '<') {
+            if (i > start)
+                fragments.push_back(line.substr(start, i - start));
+            start = i;
+        }
+    }
+    if (start < line.size())
+        fragments.push_back(line.substr(start));
+    return fragments;
+}
+
+std::vector<std::string> tokenize(const std::string& line) {
+    std::vector<std::string> tokens;
+    std::string current;
+    bool quoted = false;
+    for (std::size_t i = 0; i < line.size(); ++i) {
+        const char c = line[i];
+        if (c == '"') {
+            quoted = !quoted;
+            continue;
+        }
+        if (!quoted && c == '/' && i + 1 < line.size() && line[i + 1] == '/')
+            break;
+        if (!quoted && std::isspace(static_cast<unsigned char>(c)) != 0) {
+            if (!current.empty()) {
+                tokens.push_back(current);
+                current.clear();
+            }
+        } else {
+            current.push_back(c);
+        }
+    }
+    if (!current.empty())
+        tokens.push_back(current);
+    return tokens;
+}
+
+void parse_assignments(const std::string& text, Values& values) {
+    for (const auto& token : tokenize(text)) {
+        const std::size_t equals = token.find('=');
+        if (equals == std::string::npos || equals == 0)
+            continue;
+        const std::string key = lower(trim(token.substr(0, equals)));
+        const std::string value = trim(token.substr(equals + 1));
+        if (!key.empty() && !value.empty()) {
+            values[key] = value;
+            if (key == "key") {
+                values["lokey"] = value;
+                values["hikey"] = value;
+                values["pitch_keycenter"] = value;
+            }
+        }
+    }
+}
+
+const std::string* find_value(const Values& values,
+                              std::initializer_list<const char*> keys) {
+    for (const char* key : keys) {
+        const auto it = values.find(key);
+        if (it != values.end())
+            return &it->second;
+    }
+    return nullptr;
+}
+
+bool parse_double(const std::string& text, double& value) {
+    const std::string cleaned = trim(text);
+    if (cleaned.empty())
+        return false;
+    char* end = nullptr;
+    errno = 0;
+    value = std::strtod(cleaned.c_str(), &end);
+    return end != cleaned.c_str() && end != nullptr && *end == '\0' && errno != ERANGE &&
+        std::isfinite(value);
+}
+
+bool parse_integer(const std::string& text, int& value) {
+    const std::string cleaned = trim(text);
+    if (cleaned.empty())
+        return false;
+    char* end = nullptr;
+    errno = 0;
+    const long parsed = std::strtol(cleaned.c_str(), &end, 10);
+    if (end == cleaned.c_str() || end == nullptr || *end != '\0' || errno == ERANGE ||
+        parsed < std::numeric_limits<int>::min() || parsed > std::numeric_limits<int>::max())
+        return false;
+    value = static_cast<int>(parsed);
+    return true;
+}
+
+double number_value(const Values& values, std::initializer_list<const char*> keys,
+                    double fallback, double minimum, double maximum,
+                    std::vector<std::string>& warnings) {
+    const std::string* text = find_value(values, keys);
+    if (text == nullptr)
+        return fallback;
+    double value = 0.0;
+    if (!parse_double(*text, value)) {
+        warnings.push_back("Ungültiger Zahlenwert für " + std::string(*keys.begin()) + ": " + *text);
+        return fallback;
+    }
+    return std::clamp(value, minimum, maximum);
+}
+
+int integer_value(const Values& values, std::initializer_list<const char*> keys,
+                  int fallback, int minimum, int maximum,
+                  std::vector<std::string>& warnings) {
+    const std::string* text = find_value(values, keys);
+    if (text == nullptr)
+        return fallback;
+    int value = 0;
+    if (!parse_integer(*text, value)) {
+        warnings.push_back("Ungültiger Ganzzahlwert für " + std::string(*keys.begin()) + ": " + *text);
+        return fallback;
+    }
+    return std::clamp(value, minimum, maximum);
+}
+
+int note_value(const std::string& text, bool& ok) {
+    const std::string cleaned = lower(trim(text));
+    int numeric = 0;
+    if (parse_integer(cleaned, numeric)) {
+        ok = numeric >= 0 && numeric <= 127;
+        return numeric;
+    }
+    if (cleaned.size() < 2 || cleaned.size() > 4) {
+        ok = false;
+        return 0;
+    }
+    int pitch = 0;
+    switch (cleaned[0]) {
+        case 'c': pitch = 0; break;
+        case 'd': pitch = 2; break;
+        case 'e': pitch = 4; break;
+        case 'f': pitch = 5; break;
+        case 'g': pitch = 7; break;
+        case 'a': pitch = 9; break;
+        case 'b': pitch = 11; break;
+        default: ok = false; return 0;
+    }
+    std::size_t cursor = 1;
+    if (cursor < cleaned.size() && cleaned[cursor] == '#') {
+        ++pitch;
+        ++cursor;
+    } else if (cursor < cleaned.size() && cleaned[cursor] == 'b') {
+        --pitch;
+        ++cursor;
+    }
+    if (cursor >= cleaned.size()) {
+        ok = false;
+        return 0;
+    }
+    int octave = 0;
+    if (!parse_integer(cleaned.substr(cursor), octave)) {
+        ok = false;
+        return 0;
+    }
+    const int note = (octave + 1) * 12 + pitch;
+    ok = note >= 0 && note <= 127;
+    return note;
+}
+
+int note_option(const Values& values, const char* key, int fallback,
+                std::vector<std::string>& warnings) {
+    const auto it = values.find(key);
+    if (it == values.end())
+        return fallback;
+    bool ok = false;
+    const int note = note_value(it->second, ok);
+    if (!ok) {
+        warnings.push_back("Ungültige Notenangabe für " + std::string(key) + ": " + it->second);
+        return fallback;
+    }
+    return note;
+}
+
+std::filesystem::path sample_path(const std::string& value) {
+    std::string normalized = value;
+    std::replace(normalized.begin(), normalized.end(), '\\', '/');
+    return std::filesystem::u8path(normalized);
+}
+
+void merge_values(Values& destination, const Values& source) {
+    for (const auto& item : source)
+        destination[item.first] = item.second;
+}
+
+std::string read_text_file(const std::filesystem::path& path, std::string& error) {
+    std::error_code ecosystem;
+    const auto size = std::filesystem::file_size(path, ecosystem);
+    if (ecosystem || size > max_sfz_bytes) {
+        error = "SFZ-Datei ist nicht lesbar oder zu groß: " + path.u8string();
+        return {};
+    }
+    std::ifstream input(path, std::ios::binary);
+    if (!input) {
+        error = "SFZ-Datei konnte nicht geöffnet werden: " + path.u8string();
+        return {};
+    }
+    std::string text(static_cast<std::size_t>(size), '\0');
+    input.read(text.data(), static_cast<std::streamsize>(text.size()));
+    if (!input || static_cast<std::size_t>(input.gcount()) != text.size()) {
+        error = "SFZ-Datei konnte nicht vollständig gelesen werden: " + path.u8string();
+        return {};
+    }
+    if (text.size() >= 3 && static_cast<unsigned char>(text[0]) == 0xef &&
+        static_cast<unsigned char>(text[1]) == 0xbb && static_cast<unsigned char>(text[2]) == 0xbf)
+        text.erase(0, 3);
+    return text;
+}
+
+}
+
+double Region::gain() const noexcept {
+    return std::pow(10.0, volume_db / 20.0);
+}
+
+LoadResult load_sfz(const std::filesystem::path& path) {
+    LoadResult result;
+    try {
+        std::string error;
+        const std::string text = read_text_file(path, error);
+        if (!error.empty()) {
+            result.error = error;
+            return result;
+        }
+
+        auto instrument = std::make_shared<Instrument>();
+        instrument->source_path = path.u8string();
+        instrument->name = path.stem().u8string();
+        const std::filesystem::path base_directory = path.parent_path();
+        std::map<std::string, std::shared_ptr<const Sample>> sample_cache;
+        Values global_values;
+        Values master_values;
+        Values group_values;
+        Values control_values;
+        Values region_values;
+        Values* active_values = nullptr;
+        bool in_region = false;
+
+        auto finish_region = [&]() {
+            if (!in_region)
+                return;
+            in_region = false;
+            const std::string* sample_value = find_value(region_values, {"sample"});
+            if (sample_value == nullptr) {
+                instrument->warnings.push_back("Region ohne sample= wurde übersprungen");
+                region_values.clear();
+                return;
+            }
+            if (!sample_value->empty() && (*sample_value)[0] == '*') {
+                instrument->warnings.push_back("Generierte SFZ-Samples werden nicht unterstützt: " +
+                    *sample_value);
+                region_values.clear();
+                return;
+            }
+
+            std::filesystem::path resolved = sample_path(*sample_value);
+            if (resolved.is_relative()) {
+                const std::string* default_path = find_value(control_values, {"default_path"});
+                if (default_path != nullptr)
+                    resolved = sample_path(*default_path) / resolved;
+                resolved = base_directory / resolved;
+            }
+            resolved = resolved.lexically_normal();
+            const std::string cache_key = resolved.u8string();
+            auto sample_it = sample_cache.find(cache_key);
+            if (sample_it == sample_cache.end()) {
+                std::string wav_error;
+                auto sample = load_wav_sample(resolved, wav_error);
+                if (sample == nullptr) {
+                    instrument->warnings.push_back(wav_error);
+                    region_values.clear();
+                    return;
+                }
+                sample_it = sample_cache.emplace(cache_key, std::move(sample)).first;
+            }
+
+            Region region;
+            region.sample = sample_it->second;
+            if (const auto it = region_values.find("key"); it != region_values.end()) {
+                bool ok = false;
+                const int key = note_value(it->second, ok);
+                if (ok) {
+                    region.lo_key = key;
+                    region.hi_key = key;
+                    region.key_center = key;
+                } else {
+                    instrument->warnings.push_back("Ungültige key-Angabe: " + it->second);
+                }
+            }
+            region.lo_key = note_option(region_values, "lokey", region.lo_key, instrument->warnings);
+            region.hi_key = note_option(region_values, "hikey", region.hi_key, instrument->warnings);
+            region.key_center = note_option(region_values, "pitch_keycenter", region.key_center,
+                instrument->warnings);
+            region.lo_velocity = integer_value(region_values, {"lovel", "lo_vel"}, 0, 0, 127,
+                instrument->warnings);
+            region.hi_velocity = integer_value(region_values, {"hivel", "hi_vel"}, 127, 0, 127,
+                instrument->warnings);
+            if (region.lo_key > region.hi_key)
+                std::swap(region.lo_key, region.hi_key);
+            if (region.lo_velocity > region.hi_velocity)
+                std::swap(region.lo_velocity, region.hi_velocity);
+            region.transpose = integer_value(region_values, {"transpose"}, 0, -127, 127,
+                instrument->warnings);
+            region.tune_cents = number_value(region_values, {"tune"}, 0.0, -1200.0, 1200.0,
+                instrument->warnings);
+            region.volume_db = number_value(region_values, {"volume"}, 0.0, -96.0, 48.0,
+                instrument->warnings);
+            region.attack_seconds = number_value(region_values, {"ampeg_attack"}, 0.0, 0.0, 120.0,
+                instrument->warnings);
+            region.release_seconds = number_value(region_values, {"ampeg_release"}, 0.0, 0.0, 120.0,
+                instrument->warnings);
+
+            const std::string* loop_mode = find_value(region_values, {"loop_mode", "loopmode"});
+            if (loop_mode != nullptr) {
+                const std::string mode = lower(trim(*loop_mode));
+                if (mode == "one_shot")
+                    region.loop_mode = LoopMode::one_shot;
+                else if (mode == "loop_continuous")
+                    region.loop_mode = LoopMode::loop_continuous;
+                else if (mode == "loop_sustain")
+                    region.loop_mode = LoopMode::loop_sustain;
+                else if (mode == "no_loop")
+                    region.loop_mode = LoopMode::no_loop;
+                else
+                    instrument->warnings.push_back("Unbekannter loop_mode: " + *loop_mode);
+            }
+            const std::size_t frames = region.sample->frames();
+            const int loop_start = integer_value(region_values, {"loop_start", "loopstart"}, 0, 0,
+                static_cast<int>(frames - 1), instrument->warnings);
+            region.loop_start = static_cast<std::size_t>(loop_start);
+            region.loop_end = frames;
+            if (find_value(region_values, {"loop_end", "loopend"}) != nullptr) {
+                const int loop_end = integer_value(region_values, {"loop_end", "loopend"},
+                    static_cast<int>(frames - 1), 0, static_cast<int>(frames - 1),
+                    instrument->warnings);
+                region.loop_end = static_cast<std::size_t>(loop_end) + 1;
+            }
+            if (region.loop_end <= region.loop_start &&
+                (region.loop_mode == LoopMode::loop_continuous ||
+                 region.loop_mode == LoopMode::loop_sustain)) {
+                instrument->warnings.push_back("Ungültige Loop-Grenzen; Loop wurde deaktiviert");
+                region.loop_mode = LoopMode::no_loop;
+            }
+
+            region.round_robin_length = integer_value(region_values, {"seq_length"}, 0, 0, 1000,
+                instrument->warnings);
+            region.round_robin_position = integer_value(region_values, {"seq_position"}, 0, 0, 1000,
+                instrument->warnings);
+            if (region.round_robin_length > 1 && region.round_robin_position == 0) {
+                instrument->warnings.push_back("Region mit seq_position=0 wurde übersprungen");
+                region_values.clear();
+                return;
+            }
+            if (region.round_robin_position > region.round_robin_length &&
+                region.round_robin_length > 0) {
+                instrument->warnings.push_back("seq_position größer als seq_length; Region übersprungen");
+                region_values.clear();
+                return;
+            }
+            instrument->regions.push_back(std::move(region));
+            region_values.clear();
+        };
+
+        std::size_t line_start = 0;
+        while (line_start <= text.size()) {
+            const std::size_t line_end = text.find('\n', line_start);
+            const std::string line = text.substr(line_start,
+                line_end == std::string::npos ? std::string::npos : line_end - line_start);
+            for (const auto& fragment : split_header_fragments(line)) {
+                const std::string cleaned = trim(fragment);
+                if (cleaned.empty())
+                    continue;
+                if (cleaned.front() == '<') {
+                    const std::size_t close = cleaned.find('>');
+                    if (close != std::string::npos) {
+                        const std::string header = lower(cleaned.substr(1, close - 1));
+                        finish_region();
+                        active_values = nullptr;
+                        if (header == "region") {
+                            region_values = global_values;
+                            merge_values(region_values, master_values);
+                            merge_values(region_values, group_values);
+                            active_values = &region_values;
+                            in_region = true;
+                        } else if (header == "global") {
+                            active_values = &global_values;
+                        } else if (header == "master") {
+                            active_values = &master_values;
+                        } else if (header == "group") {
+                            active_values = &group_values;
+                        } else if (header == "control") {
+                            active_values = &control_values;
+                        }
+                        if (active_values != nullptr)
+                            parse_assignments(cleaned.substr(close + 1), *active_values);
+                    }
+                } else if (active_values != nullptr) {
+                    parse_assignments(cleaned, *active_values);
+                }
+            }
+            if (line_end == std::string::npos)
+                break;
+            line_start = line_end + 1;
+        }
+        finish_region();
+
+        std::map<std::string, int> round_robin_groups;
+        for (auto& region : instrument->regions) {
+            if (region.round_robin_length <= 1)
+                continue;
+            const std::string key = std::to_string(region.round_robin_length) + ":" +
+                std::to_string(region.lo_key) + ":" + std::to_string(region.hi_key);
+            auto it = round_robin_groups.find(key);
+            if (it == round_robin_groups.end()) {
+                const int index = static_cast<int>(round_robin_groups.size());
+                it = round_robin_groups.emplace(key, index).first;
+            }
+            region.round_robin_group = it->second;
+        }
+        instrument->round_robin_groups = round_robin_groups.size();
+        if (instrument->round_robin_groups > max_round_robin_groups) {
+            result.error = "Zu viele unabhängige Round-Robin-Gruppen (Maximum: 64)";
+            return result;
+        }
+        if (instrument->regions.empty()) {
+            result.error = "Keine abspielbaren SFZ-Regionen gefunden";
+            if (!instrument->warnings.empty())
+                result.error += ": " + instrument->warnings.front();
+            return result;
+        }
+        result.instrument = std::move(instrument);
+        return result;
+    } catch (const std::exception& exception) {
+        result.error = std::string("SFZ konnte nicht geladen werden: ") + exception.what();
+        return result;
+    } catch (...) {
+        result.error = "SFZ konnte wegen eines unbekannten Fehlers nicht geladen werden";
+        return result;
+    }
+}
+
+}
