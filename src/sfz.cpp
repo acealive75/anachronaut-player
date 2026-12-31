@@ -627,12 +627,19 @@ LoadResult load_sfz(const std::filesystem::path& path) {
                             active_values = &region_values;
                             in_region = true;
                         } else if (header == "global") {
+                            global_values.clear();
+                            master_values.clear();
+                            group_values.clear();
                             active_values = &global_values;
                         } else if (header == "master") {
+                            master_values.clear();
+                            group_values.clear();
                             active_values = &master_values;
                         } else if (header == "group") {
+                            group_values.clear();
                             active_values = &group_values;
                         } else if (header == "control") {
+                            control_values.clear();
                             active_values = &control_values;
                         }
                         if (active_values != nullptr)

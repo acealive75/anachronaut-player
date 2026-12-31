@@ -105,8 +105,8 @@ void test_wav_and_sfz() {
         "WAV samples are normalized");
 
     write_text(directory / "instrument.sfz",
-        "<global> ampeg_attack=0.01 ampeg_release=0.2\n"
-        "<group> lokey=60 hikey=60 pitch_keycenter=60 seq_length=2\n"
+        "<global> ampeg_attack=0.01 ampeg_release=0.2 lokey=60 hikey=60 pitch_keycenter=60 seq_length=2\n"
+        "<group> seq_position=1\n"
         "<region> seq_position=1 lovel=1 hivel=64 sample=a.wav\n"
         "<region> seq_position=1 lovel=65 hivel=127 sample=c.wav\n"
         "<group> seq_position=2\n"
@@ -211,6 +211,42 @@ void test_includes() {
     std::filesystem::remove_all(directory);
 }
 
+void test_header_scopes() {
+    const auto directory = std::filesystem::temp_directory_path() / "anachronaut-player-tests";
+    std::filesystem::remove_all(directory);
+    std::filesystem::create_directories(directory);
+    write_wav(directory / "a.wav", std::vector<float>(32, 0.25f), {});
+    write_wav(directory / "b.wav", std::vector<float>(32, 0.5f), {});
+    write_wav(directory / "c.wav", std::vector<float>(32, 0.75f), {});
+    write_text(directory / "scopes.sfz",
+        "<global> volume=-6 seq_length=4\n"
+        "<group> hivel=31 seq_position=1\n"
+        "<region> sample=a.wav key=60\n"
+        "<group> seq_position=2\n"
+        "<region> sample=b.wav key=60\n"
+        "<master> lovel=96 seq_position=1\n"
+        "<region> sample=c.wav key=60\n"
+        "<global> volume=3 seq_length=0\n"
+        "<region> sample=a.wav key=60\n");
+    const auto loaded = load_sfz(directory / "scopes.sfz");
+    check(loaded.ok() && loaded.instrument->regions.size() == 4,
+        "header scope fixture loads all regions");
+    if (loaded.ok() && loaded.instrument->regions.size() == 4) {
+        const auto& regions = loaded.instrument->regions;
+        check(regions[0].hi_velocity == 31 && regions[1].hi_velocity == 127,
+            "a new group does not inherit the previous group hivel");
+        check(regions[1].volume_db == -6.0 && regions[1].round_robin_position == 2,
+            "global values survive a group change while group values reset");
+        check(regions[2].lo_velocity == 96 && regions[2].hi_velocity == 127 &&
+            regions[2].volume_db == -6.0,
+            "a new master resets group and previous master values");
+        check(regions[3].volume_db == 3.0 && regions[3].lo_velocity == 0 &&
+            regions[3].hi_velocity == 127 && regions[3].round_robin_length == 0,
+            "a new global replaces all lower scopes and previous global values");
+    }
+    std::filesystem::remove_all(directory);
+}
+
 void test_round_robin() {
     const auto directory = std::filesystem::temp_directory_path() / "anachronaut-player-tests";
     std::filesystem::create_directories(directory);
@@ -218,7 +254,8 @@ void test_round_robin() {
     write_wav(directory / "b.wav", std::vector<float>(32, 0.75f), {});
     write_wav(directory / "c.wav", std::vector<float>(32, 0.5f), {});
     write_text(directory / "instrument.sfz",
-        "<group> key=60 seq_length=2\n"
+        "<global> key=60 seq_length=2\n"
+        "<group> seq_position=1\n"
         "<region> seq_position=1 lovel=1 hivel=64 sample=a.wav\n"
         "<region> seq_position=1 lovel=65 hivel=127 sample=c.wav\n"
         "<group> seq_position=2\n"
@@ -324,6 +361,7 @@ void test_loop_and_voice_limit() {
 int main() {
     test_wav_and_sfz();
     test_includes();
+    test_header_scopes();
     test_round_robin();
     test_envelope_and_end();
     test_loop_and_voice_limit();
