@@ -588,7 +588,7 @@ LoadResult load_sfz(const std::filesystem::path& path) {
 
             region.round_robin_length = integer_value(region_values, {"seq_length"}, 0, 0, 1000,
                 instrument->warnings);
-            region.round_robin_position = integer_value(region_values, {"seq_position"}, 0, 0, 1000,
+            region.round_robin_position = integer_value(region_values, {"seq_position"}, 1, 0, 1000,
                 instrument->warnings);
             if (region.round_robin_length > 1 && region.round_robin_position == 0) {
                 instrument->warnings.push_back("Region mit seq_position=0 wurde übersprungen");

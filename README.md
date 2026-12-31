@@ -46,7 +46,7 @@ Diese Version ist für übersichtliche SFZ-Instrumente gedacht. Nicht implementi
 - `group`/`off_by`-Logik, spezielle Trigger-Bedingungen und viele weitere SFZ-Opcodes
 - die vollständige Round-Robin-Semantik aller SFZ-Player
 
-Unbekannte Opcodes werden nicht ausgewertet. `#include` wird bis zu 32 Ebenen tief expandiert; die expandierte Datei darf höchstens 64 MiB groß sein. Fehlende Includes erzeugen einen Hinweis, Include-Zyklen werden abgelehnt. Round Robin wird vereinfacht über Sequenzlänge und Key-Bereich gruppiert; Velocity-Layer an derselben Sequenzposition können gemeinsam spielen. Bei `seq_length > 1` wird `seq_position=0` übersprungen. Bitte teste dein konkretes SFZ deshalb zuerst in REAPER.
+Unbekannte Opcodes werden nicht ausgewertet. `#include` wird bis zu 32 Ebenen tief expandiert; die expandierte Datei darf höchstens 64 MiB groß sein. Fehlende Includes erzeugen einen Hinweis, Include-Zyklen werden abgelehnt. Round Robin wird vereinfacht über Sequenzlänge und Key-Bereich gruppiert; Velocity-Layer an derselben Sequenzposition können gemeinsam spielen. Ein fehlendes `seq_position` gilt gemäß SFZ-Standard als Position 1; ausdrückliches `seq_position=0` wird bei `seq_length > 1` übersprungen. Bitte teste dein konkretes SFZ deshalb zuerst in REAPER.
 
 Beim Laden während der Audio-Wiedergabe wird ein Neustart des Plug-ins beim Host angefordert. Das ist notwendig, damit die Sample-Daten nicht gleichzeitig vom Audio-Thread und vom Lade-Thread verändert werden. In REAPER kann dabei kurz die Wiedergabe unterbrochen werden.
 

@@ -255,9 +255,9 @@ void test_round_robin() {
     write_wav(directory / "c.wav", std::vector<float>(32, 0.5f), {});
     write_text(directory / "instrument.sfz",
         "<global> key=60 seq_length=2\n"
-        "<group> seq_position=1\n"
-        "<region> seq_position=1 lovel=1 hivel=64 sample=a.wav\n"
-        "<region> seq_position=1 lovel=65 hivel=127 sample=c.wav\n"
+        "<group>\n"
+        "<region> lovel=1 hivel=64 sample=a.wav\n"
+        "<region> lovel=65 hivel=127 sample=c.wav\n"
         "<group> seq_position=2\n"
         "<region> lovel=1 hivel=64 sample=b.wav\n"
         "<region> lovel=65 hivel=127 sample=a.wav\n");
@@ -267,9 +267,19 @@ void test_round_robin() {
         std::filesystem::remove_all(directory);
         return;
     }
+    check(loaded.instrument->regions.size() == 4 &&
+        loaded.instrument->regions[0].round_robin_position == 1 &&
+        loaded.instrument->regions[1].round_robin_position == 1 &&
+        loaded.instrument->regions[2].round_robin_position == 2 &&
+        loaded.instrument->regions[3].round_robin_position == 2,
+        "missing seq_position defaults to position one");
     SamplerEngine engine;
     engine.set_instrument(loaded.instrument.get());
     engine.note_on(60, 32, 0, 1);
+    const auto first_voice = engine.voice_info(0);
+    check(first_voice.active && first_voice.note_id == 1 && first_voice.sample != nullptr &&
+        first_voice.sample->path.find("a.wav") != std::string::npos,
+        "the first round-robin note starts the default-position region");
     engine.note_on(60, 32, 0, 2);
     engine.note_on(60, 32, 0, 3);
     check(engine.active_voices() == 3, "round-robin note-ons create voices");
@@ -294,6 +304,15 @@ void test_round_robin() {
     velocity_layer = velocity_voice.active && velocity_voice.sample != nullptr &&
         velocity_voice.sample->path.find("c.wav") != std::string::npos;
     check(velocity_layer, "round robin selects the matching velocity layer");
+
+    write_text(directory / "zero.sfz",
+        "<global> key=60 seq_length=2\n"
+        "<region> sample=a.wav seq_position=0\n"
+        "<region> sample=b.wav seq_position=1\n");
+    const auto zero = load_sfz(directory / "zero.sfz");
+    check(zero.ok() && zero.instrument->regions.size() == 1 &&
+        zero.instrument->regions[0].sample->path.find("b.wav") != std::string::npos,
+        "an explicit seq_position zero remains distinct from a missing value");
     std::filesystem::remove_all(directory);
 }
 
