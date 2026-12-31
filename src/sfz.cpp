@@ -569,16 +569,21 @@ LoadResult load_sfz(const std::filesystem::path& path) {
                     instrument->warnings.push_back("Unbekannter loop_mode: " + *loop_mode);
             }
             const std::size_t frames = region.sample->frames();
-            const int loop_start = integer_value(region_values, {"loop_start", "loopstart"}, 0, 0,
-                static_cast<int>(frames - 1), instrument->warnings);
+            const int default_loop_start = region.sample->has_embedded_loop
+                ? static_cast<int>(region.sample->embedded_loop_start) : 0;
+            const int loop_start = integer_value(region_values, {"loop_start", "loopstart"},
+                default_loop_start, 0, static_cast<int>(frames - 1), instrument->warnings);
             region.loop_start = static_cast<std::size_t>(loop_start);
-            region.loop_end = frames;
+            region.loop_end = region.sample->has_embedded_loop
+                ? region.sample->embedded_loop_end_exclusive : frames;
             if (find_value(region_values, {"loop_end", "loopend"}) != nullptr) {
                 const int loop_end = integer_value(region_values, {"loop_end", "loopend"},
                     static_cast<int>(frames - 1), 0, static_cast<int>(frames - 1),
                     instrument->warnings);
                 region.loop_end = static_cast<std::size_t>(loop_end) + 1;
             }
+            if (loop_mode == nullptr && region.sample->has_embedded_loop)
+                region.loop_mode = LoopMode::loop_continuous;
             if (region.loop_end <= region.loop_start &&
                 (region.loop_mode == LoopMode::loop_continuous ||
                  region.loop_mode == LoopMode::loop_sustain)) {

@@ -108,6 +108,8 @@ std::shared_ptr<const Sample> load_wav_sample(const std::filesystem::path& path,
     std::size_t fmt_size = 0;
     std::size_t data_offset = 0;
     std::size_t data_size = 0;
+    std::size_t smpl_offset = 0;
+    std::size_t smpl_size = 0;
     std::size_t cursor = 12;
     while (cursor + 8 <= data.size()) {
         const std::uint32_t chunk_size = read_u32(data, cursor + 4);
@@ -122,6 +124,9 @@ std::shared_ptr<const Sample> load_wav_sample(const std::filesystem::path& path,
         } else if (has_tag(data, cursor, "data") && data_offset == 0) {
             data_offset = chunk_offset;
             data_size = chunk_size;
+        } else if (has_tag(data, cursor, "smpl") && smpl_offset == 0) {
+            smpl_offset = chunk_offset;
+            smpl_size = chunk_size;
         }
         const std::size_t advance = static_cast<std::size_t>(chunk_size) + (chunk_size & 1u);
         if (advance > data.size() - chunk_offset)
@@ -171,6 +176,22 @@ std::shared_ptr<const Sample> load_wav_sample(const std::filesystem::path& path,
     sample->path = path.u8string();
     sample->sample_rate = sample_rate;
     sample->channels = channels;
+    if (smpl_offset != 0 && smpl_size >= 60 && read_u32(data, smpl_offset + 28) > 0 &&
+        read_u32(data, smpl_offset + 40) == 0) {
+        const std::uint64_t loop_start = read_u32(data, smpl_offset + 44);
+        const std::uint64_t loop_end = static_cast<std::uint64_t>(
+            read_u32(data, smpl_offset + 48)) + 1;
+        if (loop_start < frames) {
+            const std::size_t valid_start = static_cast<std::size_t>(loop_start);
+            const std::size_t valid_end = static_cast<std::size_t>(
+                std::min<std::uint64_t>(loop_end, frames));
+            if (valid_end > valid_start) {
+                sample->has_embedded_loop = true;
+                sample->embedded_loop_start = valid_start;
+                sample->embedded_loop_end_exclusive = valid_end;
+            }
+        }
+    }
     sample->left.resize(frames);
     if (channels == 2)
         sample->right.resize(frames);

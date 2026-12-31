@@ -25,7 +25,7 @@ Die Attack-/Release-Regler addieren ihre Zeit zu den Werten aus der SFZ-Datei. `
 
 Der **Loop-Modus** wirkt global auf alle geladenen Regionen:
 
-- **Auto:** Die Loop-Einstellung aus der SFZ-Datei bleibt unverändert.
+- **Auto:** Vorhandene SFZ-Loop-Einstellungen und eingebettete WAV-Loops werden verwendet. Fehlt `loop_mode` in der SFZ, gilt ein gültiger eingebetteter Vorwärts-Loop als `loop_continuous`. Ausdrückliche SFZ-Angaben und eigene Loop-Grenzen haben Vorrang vor den WAV-Metadaten.
 - **Ein:** Jedes Sample loopt. Vorhandene gültige Loop-Punkte werden verwendet; ohne gültige Loop-Punkte loopt das ganze Sample. Bei `one_shot` führt das Loslassen der Taste nun in die Release-Phase, damit die Stimme nicht endlos weiterläuft.
 - **Aus:** Kein Sample loopt; die sonstige Hüllkurven- und `one_shot`-Logik bleibt bestehen.
 
@@ -39,10 +39,11 @@ Der **Panorama-Regler** reicht von 100 % links über **Mitte** bis 100 % rechts.
 - PCM mit 16, 24 oder 32 Bit
 - IEEE Float mit 32 oder 64 Bit
 - Extensible-WAV mit PCM-Subformat
+- Eingebettete Vorwärts-Loops (Typ 0) aus dem RIFF-`smpl`-Chunk
 - Sample-Raten von 1 bis 384000 Hz
 - Maximal 512 MiB pro WAV-Datei
 
-RF64, Wave64, komprimierte Formate, PCM8 und mehr als zwei Kanäle werden nicht unterstützt.
+RF64, Wave64, komprimierte Formate, PCM8 und mehr als zwei Kanäle werden nicht unterstützt. Bei den eingebetteten `smpl`-Loops wird der erste Loop-Eintrag verwendet, sofern er ein Vorwärts-Loop ist; rückwärts und alternierend laufende Loops werden derzeit ignoriert.
 
 ## Wichtig: SFZ-Grenzen
 
@@ -119,7 +120,7 @@ C:\Users\<dein-benutzername>\AppData\Local\Programs\Common\CLAP\anachronaut.clap
 
 ## Tests und Entwicklung
 
-Die Tests decken den SFZ-Parser, WAV-Formate, Round Robin, Loops, Loop-Übersteuerung und Loop-Überblendung, Panorama, Hüllkurven, Stimmenbegrenzung, CLAP-Metadaten, MIDI-/CLAP-Noten, sample-genaue Verarbeitung, aktuelle und ältere Projekt-Stände sowie Parameter-Übertragung ab.
+Die Tests decken den SFZ-Parser, WAV-Formate und eingebettete WAV-Loops, Round Robin, Loops, Loop-Übersteuerung und Loop-Überblendung, Panorama, Hüllkurven, Stimmenbegrenzung, CLAP-Metadaten, MIDI-/CLAP-Noten, sample-genaue Verarbeitung, aktuelle und ältere Projekt-Stände sowie Parameter-Übertragung ab.
 
 Unter Linux ist die Oberfläche bewusst nur ein Stub; der Windows-Build enthält die echte Win32-Oberfläche. Die GitHub-Actions führen Builds und Tests mit MSVC unter Windows und mit GNU C++ unter Linux aus.
 

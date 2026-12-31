@@ -72,6 +72,34 @@ void write_wav(const std::filesystem::path& path, const std::vector<float>& left
     }
 }
 
+void set_vector_u32(std::vector<std::uint8_t>& data, std::size_t offset, std::uint32_t value) {
+    for (int index = 0; index < 4; ++index)
+        data[offset + index] = static_cast<std::uint8_t>(value >> (index * 8));
+}
+
+void append_vector_u32(std::vector<std::uint8_t>& data, std::uint32_t value) {
+    for (int shift = 0; shift < 32; shift += 8)
+        data.push_back(static_cast<std::uint8_t>(value >> shift));
+}
+
+void add_embedded_loop(const std::filesystem::path& path, std::uint32_t start, std::uint32_t end) {
+    std::ifstream input(path, std::ios::binary);
+    std::vector<std::uint8_t> data(std::filesystem::file_size(path));
+    input.read(reinterpret_cast<char*>(data.data()), static_cast<std::streamsize>(data.size()));
+    std::vector<std::uint8_t> payload(60, 0);
+    set_vector_u32(payload, 28, 1);
+    set_vector_u32(payload, 40, 0);
+    set_vector_u32(payload, 44, start);
+    set_vector_u32(payload, 48, end);
+    std::vector<std::uint8_t> chunk{'s', 'm', 'p', 'l'};
+    append_vector_u32(chunk, static_cast<std::uint32_t>(payload.size()));
+    chunk.insert(chunk.end(), payload.begin(), payload.end());
+    data.insert(data.begin() + 12, chunk.begin(), chunk.end());
+    set_vector_u32(data, 4, static_cast<std::uint32_t>(data.size() - 8));
+    std::ofstream output(path, std::ios::binary | std::ios::trunc);
+    output.write(reinterpret_cast<const char*>(data.data()), static_cast<std::streamsize>(data.size()));
+}
+
 void write_text(const std::filesystem::path& path, const std::string& text) {
     std::ofstream output(path, std::ios::binary);
     output << text;
@@ -164,6 +192,67 @@ void test_wav_and_sfz() {
     write_text(directory / "broken.sfz", "<region> sample=missing.wav\n");
     const auto broken = load_sfz(directory / "broken.sfz");
     check(!broken.ok() && !broken.error.empty(), "missing samples produce a useful load error");
+    std::filesystem::remove_all(directory);
+}
+
+void test_embedded_wav_loops() {
+    const auto directory = std::filesystem::temp_directory_path() / "anachronaut-player-tests";
+    std::filesystem::remove_all(directory);
+    std::filesystem::create_directories(directory);
+    const auto wav_path = directory / "loop.wav";
+    write_wav(wav_path, std::vector<float>(16, 0.25f), {});
+    add_embedded_loop(wav_path, 4, 11);
+
+    write_text(directory / "embedded.sfz", "<region> sample=loop.wav key=60\n");
+    const auto loaded = load_sfz(directory / "embedded.sfz");
+    check(loaded.ok() && loaded.instrument->regions.size() == 1,
+        "SFZ with an embedded WAV loop loads");
+    if (loaded.ok() && !loaded.instrument->regions.empty()) {
+        const auto& region = loaded.instrument->regions[0];
+        check(region.loop_mode == LoopMode::loop_continuous && region.loop_start == 4 &&
+            region.loop_end == 12,
+            "Auto adopts the embedded WAV loop when SFZ loop opcodes are missing");
+        SamplerEngine engine;
+        engine.set_sample_rate(48000);
+        engine.set_instrument(loaded.instrument.get());
+        engine.note_on(60, 127, 0, 1);
+        std::vector<float> output(14, 0.0f);
+        engine.render_add_float(output.data(), nullptr, output.size());
+        check(engine.active_voices() == 1 && std::abs(engine.voice_info(0).position - 6.0) < 0.0001,
+            "embedded WAV loop wraps during Auto playback");
+
+        engine.set_loop_override(LoopOverride::disabled);
+        engine.set_instrument(loaded.instrument.get());
+        engine.note_on(60, 127, 0, 2);
+        std::fill(output.begin(), output.end(), 0.0f);
+        engine.render_add_float(output.data(), nullptr, output.size());
+        check(std::abs(engine.voice_info(0).position - 14.0) < 0.0001,
+            "Aus overrides an embedded WAV loop");
+    }
+
+    write_text(directory / "explicit-off.sfz",
+        "<region> sample=loop.wav key=60 loop_mode=no_loop\n");
+    const auto explicit_off = load_sfz(directory / "explicit-off.sfz");
+    check(explicit_off.ok() && explicit_off.instrument->regions[0].loop_mode == LoopMode::no_loop,
+        "explicit SFZ no_loop overrides embedded WAV metadata");
+
+    write_text(directory / "explicit-points.sfz",
+        "<region> sample=loop.wav key=60 loop_mode=loop_sustain loop_start=2 loop_end=5\n");
+    const auto explicit_points = load_sfz(directory / "explicit-points.sfz");
+    check(explicit_points.ok() &&
+        explicit_points.instrument->regions[0].loop_mode == LoopMode::loop_sustain &&
+        explicit_points.instrument->regions[0].loop_start == 2 &&
+        explicit_points.instrument->regions[0].loop_end == 6,
+        "explicit SFZ mode and loop points override embedded WAV metadata");
+
+    write_text(directory / "partial-points.sfz",
+        "<region> sample=loop.wav key=60 loop_start=2\n");
+    const auto partial_points = load_sfz(directory / "partial-points.sfz");
+    check(partial_points.ok() &&
+        partial_points.instrument->regions[0].loop_mode == LoopMode::loop_continuous &&
+        partial_points.instrument->regions[0].loop_start == 2 &&
+        partial_points.instrument->regions[0].loop_end == 12,
+        "missing SFZ loop values inherit the remaining embedded WAV values");
     std::filesystem::remove_all(directory);
 }
 
@@ -543,6 +632,7 @@ void test_forced_loop_crossfade() {
 
 int main() {
     test_wav_and_sfz();
+    test_embedded_wav_loops();
     test_includes();
     test_header_scopes();
     test_round_robin();
