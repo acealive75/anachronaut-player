@@ -1,0 +1,331 @@
+#include "sampler_engine.h"
+
+#include <algorithm>
+#include <cmath>
+
+namespace anachronaut {
+
+SamplerEngine::SamplerEngine() noexcept {
+    round_robin_next_.fill(1);
+    round_robin_lengths_.fill(0);
+}
+
+void SamplerEngine::set_instrument(const Instrument* instrument) noexcept {
+    reset();
+    instrument_ = instrument;
+    round_robin_lengths_.fill(0);
+    if (instrument_ == nullptr)
+        return;
+    for (const auto& region : instrument_->regions) {
+        if (region.round_robin_group >= 0 &&
+            region.round_robin_group < static_cast<int>(max_round_robin_groups)) {
+            round_robin_lengths_[region.round_robin_group] = region.round_robin_length;
+        }
+    }
+}
+
+void SamplerEngine::set_sample_rate(double sample_rate) noexcept {
+    sample_rate_ = std::isfinite(sample_rate) && sample_rate > 0.0
+        ? std::clamp(sample_rate, 1.0, 384000.0) : 48000.0;
+    for (auto& voice : voices_) {
+        if (voice.active && voice.sample != nullptr) {
+            voice.step = voice.pitch_ratio * static_cast<double>(voice.sample->sample_rate) /
+                sample_rate_;
+        }
+    }
+}
+
+void SamplerEngine::set_envelope_offsets(double attack_seconds, double release_seconds) noexcept {
+    attack_offset_ = std::clamp(std::isfinite(attack_seconds) ? attack_seconds : 0.0, 0.0, 120.0);
+    release_offset_ = std::clamp(std::isfinite(release_seconds) ? release_seconds : 0.0, 0.0, 120.0);
+    for (auto& voice : voices_) {
+        if (voice.active)
+            update_envelope_times(voice);
+    }
+}
+
+void SamplerEngine::reset() noexcept {
+    for (auto& voice : voices_)
+        voice = Voice{};
+    round_robin_next_.fill(1);
+    next_serial_ = 1;
+}
+
+void SamplerEngine::start_voice(const Region& region, int key, int velocity, int channel,
+                                int note_id) noexcept {
+    if (region.sample == nullptr || region.sample->frames() == 0)
+        return;
+    std::size_t index = max_voices;
+    for (std::size_t i = 0; i < voices_.size(); ++i) {
+        if (!voices_[i].active) {
+            index = i;
+            break;
+        }
+    }
+    if (index == max_voices) {
+        index = 0;
+        for (std::size_t i = 1; i < voices_.size(); ++i) {
+            if (voices_[i].serial < voices_[index].serial)
+                index = i;
+        }
+    }
+
+    Voice voice;
+    voice.active = true;
+    voice.region = &region;
+    voice.sample = region.sample.get();
+    voice.key = key;
+    voice.channel = channel;
+    voice.note_id = note_id;
+    voice.pitch_ratio = std::pow(2.0,
+        (static_cast<double>(key + region.transpose - region.key_center) +
+         region.tune_cents / 100.0) / 12.0);
+    voice.step = voice.pitch_ratio * static_cast<double>(voice.sample->sample_rate) / sample_rate_;
+    voice.velocity_gain = std::clamp(static_cast<double>(velocity) / 127.0, 0.0, 1.0) *
+        region.gain();
+    voice.attack_seconds = std::max(0.0, region.attack_seconds + attack_offset_);
+    voice.release_seconds = std::max(0.0, region.release_seconds + release_offset_);
+    voice.envelope_stage = voice.attack_seconds > 0.0 ? EnvelopeStage::attack : EnvelopeStage::hold;
+    voice.serial = next_serial_++;
+    voices_[index] = voice;
+}
+
+void SamplerEngine::note_on(int key, int velocity, int channel, int note_id) noexcept {
+    if (instrument_ == nullptr || key < 0 || key > 127)
+        return;
+    velocity = std::clamp(velocity, 0, 127);
+    std::array<bool, max_round_robin_groups> touched{};
+    for (const auto& region : instrument_->regions) {
+        if (key < region.lo_key || key > region.hi_key || region.round_robin_group < 0 ||
+            region.round_robin_group >= static_cast<int>(max_round_robin_groups))
+            continue;
+        touched[region.round_robin_group] = true;
+    }
+    for (const auto& region : instrument_->regions) {
+        if (!region.matches(key, velocity))
+            continue;
+        if (region.round_robin_group < 0) {
+            start_voice(region, key, velocity, channel, note_id);
+        } else if (region.round_robin_group < static_cast<int>(max_round_robin_groups) &&
+                   region.round_robin_position == round_robin_next_[region.round_robin_group]) {
+            start_voice(region, key, velocity, channel, note_id);
+        }
+    }
+    for (std::size_t group = 0; group < touched.size(); ++group) {
+        if (!touched[group])
+            continue;
+        const int length = std::max(1, round_robin_lengths_[group]);
+        int& next = round_robin_next_[group];
+        next = next % length + 1;
+    }
+}
+
+void SamplerEngine::release_voice(Voice& voice, bool force) noexcept {
+    if (!voice.active || voice.region == nullptr)
+        return;
+    if (!force && voice.region->loop_mode == LoopMode::one_shot)
+        return;
+    if (voice.envelope_stage != EnvelopeStage::release) {
+        voice.release_start_gain = envelope_gain(voice);
+        voice.envelope_stage = EnvelopeStage::release;
+        voice.envelope_elapsed = 0.0;
+    }
+    if (voice.release_seconds <= 0.0 || voice.release_start_gain <= 0.0)
+        voice.active = false;
+}
+
+void SamplerEngine::note_off(int key, int channel, int note_id) noexcept {
+    for (auto& voice : voices_) {
+        if (!voice.active || voice.key != key)
+            continue;
+        if (channel >= 0 && voice.channel != channel)
+            continue;
+        if (note_id >= 0 && voice.note_id >= 0 && voice.note_id != note_id)
+            continue;
+        release_voice(voice);
+    }
+}
+
+void SamplerEngine::all_notes_off() noexcept {
+    for (auto& voice : voices_)
+        release_voice(voice, true);
+}
+
+double SamplerEngine::envelope_gain(const Voice& voice) const noexcept {
+    switch (voice.envelope_stage) {
+        case EnvelopeStage::attack:
+            return voice.attack_seconds <= 0.0 ? 1.0 :
+                std::clamp(voice.envelope_elapsed / voice.attack_seconds, 0.0, 1.0);
+        case EnvelopeStage::hold:
+            return 1.0;
+        case EnvelopeStage::release:
+            if (voice.release_seconds <= 0.0)
+                return 0.0;
+            return voice.release_start_gain *
+                std::clamp(1.0 - voice.envelope_elapsed / voice.release_seconds, 0.0, 1.0);
+    }
+    return 0.0;
+}
+
+void SamplerEngine::update_envelope_times(Voice& voice) noexcept {
+    if (voice.region == nullptr)
+        return;
+    const double gain = envelope_gain(voice);
+    const double new_attack = std::max(0.0, voice.region->attack_seconds + attack_offset_);
+    const double new_release = std::max(0.0, voice.region->release_seconds + release_offset_);
+    if (voice.envelope_stage == EnvelopeStage::attack) {
+        voice.attack_seconds = new_attack;
+        if (new_attack <= 0.0) {
+            voice.envelope_stage = EnvelopeStage::hold;
+            voice.envelope_elapsed = 0.0;
+        } else {
+            voice.envelope_elapsed = std::clamp(gain * new_attack, 0.0, new_attack);
+        }
+    } else if (voice.envelope_stage == EnvelopeStage::release) {
+        voice.release_seconds = new_release;
+        if (new_release <= 0.0 || voice.release_start_gain <= 0.0) {
+            voice.active = false;
+        } else {
+            const double remaining = std::clamp(gain / voice.release_start_gain, 0.0, 1.0);
+            voice.envelope_elapsed = (1.0 - remaining) * new_release;
+        }
+    }
+    voice.attack_seconds = new_attack;
+    voice.release_seconds = new_release;
+}
+
+void SamplerEngine::advance_envelope(Voice& voice, double seconds) noexcept {
+    if (voice.envelope_stage == EnvelopeStage::attack) {
+        voice.envelope_elapsed += seconds;
+        if (voice.envelope_elapsed >= voice.attack_seconds) {
+            voice.envelope_stage = EnvelopeStage::hold;
+            voice.envelope_elapsed = 0.0;
+        }
+    } else if (voice.envelope_stage == EnvelopeStage::release) {
+        voice.envelope_elapsed += seconds;
+        if (voice.envelope_elapsed >= voice.release_seconds || envelope_gain(voice) <= 0.0)
+            voice.active = false;
+    }
+}
+
+bool SamplerEngine::is_looping(const Voice& voice) const noexcept {
+    if (voice.region == nullptr)
+        return false;
+    if (voice.region->loop_mode == LoopMode::loop_continuous)
+        return true;
+    return voice.region->loop_mode == LoopMode::loop_sustain &&
+        voice.envelope_stage != EnvelopeStage::release;
+}
+
+bool SamplerEngine::normalize_position(Voice& voice) noexcept {
+    if (voice.sample == nullptr || voice.region == nullptr ||
+        !std::isfinite(voice.position) || !std::isfinite(voice.step) || voice.step <= 0.0)
+        return false;
+    const std::size_t frames = voice.sample->frames();
+    if (frames == 0)
+        return false;
+    const std::size_t loop_start = std::min(voice.region->loop_start, frames - 1);
+    const std::size_t loop_end = std::clamp(voice.region->loop_end == 0 ? frames : voice.region->loop_end,
+        loop_start + 1, frames);
+    const bool looping = is_looping(voice) && loop_end > loop_start;
+    if (looping && voice.position >= static_cast<double>(loop_end)) {
+        const double length = static_cast<double>(loop_end - loop_start);
+        voice.position = static_cast<double>(loop_start) +
+            std::fmod(voice.position - static_cast<double>(loop_start), length);
+    }
+    if (voice.position < 0.0)
+        voice.position = 0.0;
+    if (voice.position >= static_cast<double>(frames)) {
+        if (!looping)
+            return false;
+        const double length = static_cast<double>(loop_end - loop_start);
+        voice.position = static_cast<double>(loop_start) +
+            std::fmod(voice.position - static_cast<double>(loop_start), length);
+    }
+    return true;
+}
+
+template <typename T>
+void SamplerEngine::render_add(T* left, T* right, std::size_t frames) noexcept {
+    if (frames == 0)
+        return;
+    const double seconds = 1.0 / sample_rate_;
+    for (std::size_t frame = 0; frame < frames; ++frame) {
+        for (auto& voice : voices_) {
+            if (!voice.active)
+                continue;
+            if (!normalize_position(voice)) {
+                voice.active = false;
+                continue;
+            }
+            const std::size_t frames_in_sample = voice.sample->frames();
+            const std::size_t loop_start = std::min(voice.region->loop_start, frames_in_sample - 1);
+            const std::size_t loop_end = std::clamp(
+                voice.region->loop_end == 0 ? frames_in_sample : voice.region->loop_end,
+                loop_start + 1, frames_in_sample);
+            const std::size_t index = static_cast<std::size_t>(voice.position);
+            if (index >= frames_in_sample) {
+                voice.active = false;
+                continue;
+            }
+            const double fraction = voice.position - std::floor(voice.position);
+            std::size_t next = index + 1;
+            if (is_looping(voice) && next >= loop_end)
+                next = loop_start;
+            else if (next >= frames_in_sample)
+                next = index;
+            const double gain = envelope_gain(voice) * voice.velocity_gain;
+            const float left_sample = voice.sample->channel_sample(0, index) +
+                static_cast<float>(fraction) *
+                (voice.sample->channel_sample(0, next) - voice.sample->channel_sample(0, index));
+            const float right_sample = voice.sample->channel_sample(1, index) +
+                static_cast<float>(fraction) *
+                (voice.sample->channel_sample(1, next) - voice.sample->channel_sample(1, index));
+            if (left != nullptr && right != nullptr) {
+                left[frame] += static_cast<T>(left_sample * gain);
+                right[frame] += static_cast<T>(right_sample * gain);
+            } else if (left != nullptr) {
+                left[frame] += static_cast<T>((left_sample + right_sample) * 0.5 * gain);
+            } else {
+                right[frame] += static_cast<T>(right_sample * gain);
+            }
+            voice.position += voice.step;
+            advance_envelope(voice, seconds);
+        }
+    }
+}
+
+void SamplerEngine::render_add_float(float* left, float* right, std::size_t frames) noexcept {
+    render_add(left, right, frames);
+}
+
+void SamplerEngine::render_add_double(double* left, double* right, std::size_t frames) noexcept {
+    render_add(left, right, frames);
+}
+
+std::size_t SamplerEngine::active_voices() const noexcept {
+    std::size_t count = 0;
+    for (const auto& voice : voices_) {
+        if (voice.active)
+            ++count;
+    }
+    return count;
+}
+
+SamplerEngine::VoiceInfo SamplerEngine::voice_info(std::size_t index) const noexcept {
+    if (index >= voices_.size())
+        return {};
+    const auto& voice = voices_[index];
+    VoiceInfo info;
+    info.active = voice.active;
+    info.key = voice.key;
+    info.channel = voice.channel;
+    info.note_id = voice.note_id;
+    info.sample = voice.sample;
+    info.position = voice.position;
+    info.gain = voice.active ? envelope_gain(voice) * voice.velocity_gain : 0.0;
+    info.round_robin_group = voice.region != nullptr ? voice.region->round_robin_group : -1;
+    return info;
+}
+
+}

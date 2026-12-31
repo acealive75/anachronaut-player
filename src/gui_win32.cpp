@@ -1,0 +1,616 @@
+#include "gui.h"
+
+#include <windows.h>
+#include <windowsx.h>
+#include <commdlg.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <cwchar>
+#include <iterator>
+#include <mutex>
+#include <new>
+#include <string>
+
+namespace anachronaut {
+namespace {
+
+constexpr wchar_t window_class_name[] = L"AnachronautPlayerWindow";
+constexpr UINT_PTR refresh_timer_id = 1;
+constexpr double track_x = 300.0;
+constexpr double track_width = 440.0;
+constexpr double row_y[2] = {214.0, 334.0};
+constexpr double track_height = 54.0;
+
+HINSTANCE module_handle = nullptr;
+std::mutex module_mutex;
+unsigned module_users = 0;
+
+void shutdown_editor() noexcept;
+
+HINSTANCE get_module_handle() noexcept {
+    HINSTANCE module = nullptr;
+    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                           GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                       reinterpret_cast<LPCWSTR>(&get_module_handle), &module);
+    return module;
+}
+
+std::wstring wide_from_utf8(const char* text) {
+    if (text == nullptr || *text == '\0')
+        return std::wstring();
+    const int length = MultiByteToWideChar(CP_UTF8, 0, text, -1, nullptr, 0);
+    if (length <= 1)
+        return std::wstring();
+    std::wstring result(static_cast<std::size_t>(length), L'\0');
+    if (MultiByteToWideChar(CP_UTF8, 0, text, -1, result.data(), length) <= 0)
+        return std::wstring();
+    result.resize(static_cast<std::size_t>(length - 1));
+    return result;
+}
+
+std::string utf8_from_wide(const wchar_t* text) {
+    if (text == nullptr || *text == L'\0')
+        return std::string();
+    const int length = WideCharToMultiByte(CP_UTF8, 0, text, -1, nullptr, 0, nullptr, nullptr);
+    if (length <= 1)
+        return std::string();
+    std::string result(static_cast<std::size_t>(length), '\0');
+    if (WideCharToMultiByte(CP_UTF8, 0, text, -1, result.data(), length, nullptr, nullptr) <= 0)
+        return std::string();
+    result.resize(static_cast<std::size_t>(length - 1));
+    return result;
+}
+
+struct Layout {
+    double scale = 1.0;
+    double offset_x = 0.0;
+    double offset_y = 0.0;
+
+    explicit Layout(const RECT& client) noexcept {
+        const double width = std::max<LONG>(1, client.right - client.left);
+        const double height = std::max<LONG>(1, client.bottom - client.top);
+        scale = std::max(0.01, std::min(width / editor_base_width, height / editor_base_height));
+        offset_x = (width - editor_base_width * scale) * 0.5;
+        offset_y = (height - editor_base_height * scale) * 0.5;
+    }
+
+    int x(double value) const noexcept {
+        return static_cast<int>(std::lround(offset_x + value * scale));
+    }
+
+    int y(double value) const noexcept {
+        return static_cast<int>(std::lround(offset_y + value * scale));
+    }
+
+    int length(double value) const noexcept {
+        return std::max(1, static_cast<int>(std::lround(value * scale)));
+    }
+
+    RECT rect(double left, double top, double right, double bottom) const noexcept {
+        return RECT{x(left), y(top), x(right), y(bottom)};
+    }
+
+    POINT point(POINT client_point) const noexcept {
+        return POINT{
+            static_cast<LONG>((client_point.x - offset_x) / scale),
+            static_cast<LONG>((client_point.y - offset_y) / scale)
+        };
+    }
+};
+
+class Win32Editor final : public Editor {
+public:
+    explicit Win32Editor(GuiDelegate& delegate) noexcept : delegate_(delegate) {}
+
+    ~Win32Editor() override {
+        destroy_window();
+        shutdown_editor();
+    }
+
+    void refresh() noexcept override {
+        if (hwnd_ != nullptr)
+            InvalidateRect(hwnd_, nullptr, FALSE);
+    }
+
+    bool set_parent(const clap_window& window) noexcept override {
+        if (window.api == nullptr || std::strcmp(window.api, CLAP_WINDOW_API_WIN32) != 0 ||
+            window.win32 == nullptr)
+            return false;
+        floating_ = false;
+        return ensure_window(static_cast<HWND>(window.win32), false);
+    }
+
+    void set_transient(const clap_window& window) noexcept override {
+        if (window.api != nullptr && *window.api != '\0' &&
+            std::strcmp(window.api, CLAP_WINDOW_API_WIN32) != 0)
+            return;
+        floating_ = true;
+        (void)ensure_window(static_cast<HWND>(window.win32), true);
+    }
+
+    void suggest_title(const char* title) noexcept override {
+        if (hwnd_ == nullptr)
+            return;
+        const std::wstring wide = wide_from_utf8(title);
+        SetWindowTextW(hwnd_, wide.empty() ? L"Anachronaut Player" : wide.c_str());
+    }
+
+    bool show() noexcept override {
+        if (hwnd_ == nullptr)
+            return false;
+        ShowWindow(hwnd_, SW_SHOWNA);
+        SetTimer(hwnd_, refresh_timer_id, 33, nullptr);
+        refresh();
+        return true;
+    }
+
+    bool hide() noexcept override {
+        if (hwnd_ == nullptr)
+            return false;
+        cancel_drag();
+        KillTimer(hwnd_, refresh_timer_id);
+        ShowWindow(hwnd_, SW_HIDE);
+        return true;
+    }
+
+    bool set_scale(double scale) noexcept override {
+        if (!std::isfinite(scale) || scale <= 0.0)
+            return false;
+        scale_ = std::clamp(scale, editor_min_scale, editor_max_scale);
+        update_size_from_scale();
+        resize_window();
+        return true;
+    }
+
+    bool get_size(std::uint32_t* width, std::uint32_t* height) const noexcept override {
+        if (width == nullptr || height == nullptr)
+            return false;
+        *width = width_;
+        *height = height_;
+        return true;
+    }
+
+    bool can_resize() const noexcept override {
+        return true;
+    }
+
+    bool get_resize_hints(clap_gui_resize_hints* hints) const noexcept override {
+        if (hints == nullptr)
+            return false;
+        hints->can_resize_horizontally = true;
+        hints->can_resize_vertically = true;
+        hints->preserve_aspect_ratio = true;
+        hints->aspect_ratio_width = editor_base_width;
+        hints->aspect_ratio_height = editor_base_height;
+        return true;
+    }
+
+    bool adjust_size(std::uint32_t* width, std::uint32_t* height) noexcept override {
+        if (width == nullptr || height == nullptr || *width == 0 || *height == 0)
+            return false;
+        const double requested = std::min(static_cast<double>(*width) / editor_base_width,
+                                          static_cast<double>(*height) / editor_base_height);
+        const double adjusted = std::clamp(requested, editor_min_scale, editor_max_scale);
+        *width = static_cast<std::uint32_t>(std::lround(editor_base_width * adjusted));
+        *height = static_cast<std::uint32_t>(std::lround(editor_base_height * adjusted));
+        return true;
+    }
+
+    bool set_size(std::uint32_t width, std::uint32_t height) noexcept override {
+        if (width == 0 || height == 0)
+            return false;
+        const double requested = std::min(static_cast<double>(width) / editor_base_width,
+                                          static_cast<double>(height) / editor_base_height);
+        scale_ = std::clamp(requested, editor_min_scale, editor_max_scale);
+        update_size_from_scale();
+        resize_window();
+        return true;
+    }
+
+private:
+    ParamId row_param(int row) const noexcept {
+        return row == 0 ? ParamId::attack_offset : ParamId::release_offset;
+    }
+
+    void update_size_from_scale() noexcept {
+        width_ = static_cast<std::uint32_t>(std::lround(editor_base_width * scale_));
+        height_ = static_cast<std::uint32_t>(std::lround(editor_base_height * scale_));
+    }
+
+    void cancel_drag() noexcept {
+        if (drag_row_ < 0)
+            return;
+        delegate_.end_parameter_gesture(row_param(drag_row_));
+        drag_row_ = -1;
+    }
+
+    void destroy_window() noexcept {
+        cancel_drag();
+        if (hwnd_ != nullptr) {
+            KillTimer(hwnd_, refresh_timer_id);
+            DestroyWindow(hwnd_);
+            hwnd_ = nullptr;
+        }
+    }
+
+    bool ensure_window(HWND parent, bool floating) noexcept {
+        if (hwnd_ != nullptr) {
+            if (floating)
+                SetWindowLongPtrW(hwnd_, GWLP_HWNDPARENT, reinterpret_cast<LONG_PTR>(parent));
+            else
+                SetParent(hwnd_, parent);
+            resize_window();
+            return true;
+        }
+        const DWORD style = floating ? WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN
+                                     : WS_CHILD | WS_CLIPSIBLINGS | WS_CLIPCHILDREN;
+        const DWORD ex_style = floating ? WS_EX_TOOLWINDOW : 0;
+        hwnd_ = CreateWindowExW(ex_style, window_class_name, L"Anachronaut Player", style,
+                                CW_USEDEFAULT, CW_USEDEFAULT, static_cast<int>(width_),
+                                static_cast<int>(height_), parent, nullptr, module_handle, this);
+        if (hwnd_ == nullptr)
+            return false;
+        if (floating && parent != nullptr) {
+            RECT parent_rect{};
+            if (GetWindowRect(parent, &parent_rect)) {
+                const int x = parent_rect.left +
+                    (parent_rect.right - parent_rect.left - static_cast<int>(width_)) / 2;
+                const int y = parent_rect.top +
+                    (parent_rect.bottom - parent_rect.top - static_cast<int>(height_)) / 2;
+                SetWindowPos(hwnd_, nullptr, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+            }
+        }
+        return true;
+    }
+
+    void resize_window() noexcept {
+        if (hwnd_ != nullptr)
+            SetWindowPos(hwnd_, nullptr, 0, 0, static_cast<int>(width_), static_cast<int>(height_),
+                         SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+    }
+
+    int hit_row(POINT client_point) const noexcept {
+        RECT client{};
+        GetClientRect(hwnd_, &client);
+        const Layout layout(client);
+        const POINT point = layout.point(client_point);
+        for (int row = 0; row < 2; ++row) {
+            if (point.x >= track_x - 24 && point.x <= track_x + track_width + 24 &&
+                point.y >= row_y[row] - 20 && point.y <= row_y[row] + track_height + 20)
+                return row;
+        }
+        return -1;
+    }
+
+    bool hit_load_button(POINT client_point) const noexcept {
+        RECT client{};
+        GetClientRect(hwnd_, &client);
+        const Layout layout(client);
+        const POINT point = layout.point(client_point);
+        return point.x >= 32 && point.x <= 280 && point.y >= 92 && point.y <= 150;
+    }
+
+    void set_row_value(int row, double value) noexcept {
+        if (row < 0 || row > 1)
+            return;
+        const ParamId id = row_param(row);
+        delegate_.set_parameter_from_gui(id, coerce_param(id, value));
+        refresh();
+    }
+
+    void open_file_dialog() noexcept {
+        try {
+            wchar_t file[32768]{};
+            OPENFILENAMEW dialog{};
+            dialog.lStructSize = sizeof(dialog);
+            dialog.hwndOwner = hwnd_;
+            dialog.hInstance = module_handle;
+            dialog.lpstrFilter = L"SFZ-Dateien (*.sfz)\0*.sfz\0Alle Dateien (*.*)\0*.*\0\0";
+            dialog.lpstrFile = file;
+            dialog.nMaxFile = static_cast<DWORD>(std::size(file));
+            dialog.lpstrTitle = L"SFZ-Instrument laden";
+            dialog.lpstrDefExt = L"sfz";
+            dialog.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+            if (GetOpenFileNameW(&dialog)) {
+                const std::string path = utf8_from_wide(file);
+                delegate_.load_sfz_from_gui(path.c_str());
+                refresh();
+            }
+        } catch (...) {
+        }
+    }
+
+    void paint() noexcept {
+        PAINTSTRUCT paint_struct{};
+        HDC window_dc = BeginPaint(hwnd_, &paint_struct);
+        RECT client{};
+        GetClientRect(hwnd_, &client);
+        const int width = client.right - client.left;
+        const int height = client.bottom - client.top;
+        if (width <= 0 || height <= 0) {
+            EndPaint(hwnd_, &paint_struct);
+            return;
+        }
+        HDC dc = CreateCompatibleDC(window_dc);
+        HBITMAP bitmap = CreateCompatibleBitmap(window_dc, width, height);
+        HGDIOBJ old_bitmap = SelectObject(dc, bitmap);
+        const Layout layout(client);
+        HBRUSH background = CreateSolidBrush(RGB(12, 12, 14));
+        FillRect(dc, &client, background);
+        DeleteObject(background);
+
+        draw_text(dc, layout, "ANACHRONAUT PLAYER", layout.rect(32, 22, 700, 70),
+                  32, RGB(170, 170, 178), true, DT_LEFT);
+        draw_text(dc, layout, "SFZ · WAV · ROUND ROBIN", layout.rect(660, 28, 928, 66),
+                  17, RGB(255, 183, 77), true, DT_RIGHT);
+
+        RECT load_rect = layout.rect(32, 92, 280, 150);
+        HBRUSH load_brush = CreateSolidBrush(hover_load_ ? RGB(184, 115, 36) : RGB(72, 48, 25));
+        FillRect(dc, &load_rect, load_brush);
+        DeleteObject(load_brush);
+        frame_rect(dc, load_rect, RGB(255, 183, 77), layout.length(2));
+        draw_text(dc, layout, "SFZ LADEN …", layout.rect(46, 92, 266, 150),
+                  22, RGB(255, 220, 170), true, DT_CENTER);
+
+        draw_text(dc, layout, delegate_.loaded_name(), layout.rect(310, 88, 928, 124),
+                  23, RGB(230, 230, 234), true, DT_LEFT);
+        draw_text(dc, layout, delegate_.status_text(), layout.rect(310, 124, 928, 158),
+                  16, RGB(150, 150, 160), false, DT_LEFT);
+
+        draw_row(dc, layout, 0, L"Attack +", L"ms");
+        draw_row(dc, layout, 1, L"Release +", L"ms");
+        draw_text(dc, layout, "Ziehen: ändern     Doppelklick: 0     Mausrad: ±10 ms     Shift: ±1 ms",
+                  layout.rect(32, 452, 928, 482), 16, RGB(135, 135, 145), false, DT_LEFT);
+        draw_text(dc, layout, "SFZ-Wiedergabe · Attack/Release als zusätzliche Zeit in Millisekunden",
+                  layout.rect(32, 490, 928, 520), 15, RGB(100, 100, 112), false, DT_LEFT);
+
+        BitBlt(window_dc, 0, 0, width, height, dc, 0, 0, SRCCOPY);
+        SelectObject(dc, old_bitmap);
+        DeleteObject(bitmap);
+        DeleteDC(dc);
+        EndPaint(hwnd_, &paint_struct);
+    }
+
+    void draw_row(HDC dc, const Layout& layout, int row, const wchar_t* label,
+                  const wchar_t* unit) noexcept {
+        const ParamId id = row_param(row);
+        const double value = delegate_.parameter_value(id);
+        const double y = row_y[row];
+        draw_wide_text(dc, layout, label, layout.rect(32, y - 4, 270, y + 58),
+                       27, RGB(225, 225, 230), true, DT_LEFT);
+        RECT track = layout.rect(track_x, y + 4, track_x + track_width, y + 4 + track_height);
+        HBRUSH track_brush = CreateSolidBrush(RGB(38, 38, 44));
+        FillRect(dc, &track, track_brush);
+        DeleteObject(track_brush);
+        const double fraction = std::clamp((value - param_min(id)) / (param_max(id) - param_min(id)), 0.0, 1.0);
+        RECT fill = track;
+        fill.right = track.left + static_cast<LONG>(std::lround((track.right - track.left) * fraction));
+        if (fill.right > fill.left) {
+            HBRUSH fill_brush = CreateSolidBrush(RGB(184, 115, 36));
+            FillRect(dc, &fill, fill_brush);
+            DeleteObject(fill_brush);
+        }
+        frame_rect(dc, track, hover_row_ == row ? RGB(255, 183, 77) : RGB(70, 70, 78), layout.length(1));
+        wchar_t value_text[64]{};
+        std::swprintf(value_text, 64, L"%.0f %ls", value, unit);
+        draw_wide_text(dc, layout, value_text, layout.rect(770, y - 4, 928, y + 58),
+                       25, RGB(255, 183, 77), true, DT_RIGHT);
+    }
+
+    void frame_rect(HDC dc, const RECT& rect, COLORREF color, int thickness) noexcept {
+        HBRUSH brush = CreateSolidBrush(color);
+        RECT outer = rect;
+        FrameRect(dc, &outer, brush);
+        if (thickness > 1) {
+            RECT inner{rect.left + 1, rect.top + 1, rect.right - 1, rect.bottom - 1};
+            FrameRect(dc, &inner, brush);
+        }
+        DeleteObject(brush);
+    }
+
+    void draw_text(HDC dc, const Layout& layout, const char* text, const RECT& rect,
+                   int size, COLORREF color, bool bold, UINT alignment) noexcept {
+        try {
+            const std::wstring wide = wide_from_utf8(text);
+            draw_wide_text(dc, layout, wide.c_str(), rect, size, color, bold, alignment);
+        } catch (...) {
+        }
+    }
+
+    void draw_wide_text(HDC dc, const Layout& layout, const wchar_t* text, const RECT& rect,
+                        int size, COLORREF color, bool bold, UINT alignment) noexcept {
+        if (text == nullptr)
+            return;
+        HFONT font = CreateFontW(-layout.length(size), 0, 0, 0, bold ? FW_BOLD : FW_NORMAL,
+                                 FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
+                                 CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE,
+                                 L"Segoe UI");
+        HGDIOBJ old_font = SelectObject(dc, font);
+        SetBkMode(dc, TRANSPARENT);
+        SetTextColor(dc, color);
+        RECT text_rect = rect;
+        DrawTextW(dc, text, -1, &text_rect,
+                  alignment | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        SelectObject(dc, old_font);
+        DeleteObject(font);
+    }
+
+public:
+    static LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
+        Win32Editor* self = reinterpret_cast<Win32Editor*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+        if (message == WM_NCCREATE) {
+            const auto* create = reinterpret_cast<const CREATESTRUCTW*>(lparam);
+            self = static_cast<Win32Editor*>(create->lpCreateParams);
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(self));
+            self->hwnd_ = hwnd;
+        }
+        if (self == nullptr)
+            return DefWindowProcW(hwnd, message, wparam, lparam);
+        switch (message) {
+            case WM_PAINT:
+                self->paint();
+                return 0;
+            case WM_ERASEBKGND:
+                return 1;
+            case WM_SIZE:
+                self->refresh();
+                return 0;
+            case WM_TIMER:
+                if (wparam == refresh_timer_id)
+                    self->refresh();
+                return 0;
+            case WM_MOUSEMOVE: {
+                const POINT point{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
+                if (self->drag_row_ >= 0 && (wparam & MK_LBUTTON) == 0) {
+                    self->cancel_drag();
+                    ReleaseCapture();
+                } else if (self->drag_row_ >= 0) {
+                    RECT client{};
+                    GetClientRect(hwnd, &client);
+                    const Layout layout(client);
+                    const double delta = (point.x - self->drag_start_x_) / layout.scale;
+                    const ParamId id = self->row_param(self->drag_row_);
+                    const double range = param_max(id) - param_min(id);
+                    self->set_row_value(self->drag_row_, self->drag_start_value_ + delta / track_width * range);
+                } else {
+                    self->hover_row_ = self->hit_row(point);
+                    self->hover_load_ = self->hit_load_button(point);
+                    self->refresh();
+                }
+                return 0;
+            }
+            case WM_LBUTTONDOWN: {
+                self->cancel_drag();
+                SetFocus(hwnd);
+                const POINT point{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
+                if (self->hit_load_button(point)) {
+                    self->open_file_dialog();
+                    return 0;
+                }
+                const int row = self->hit_row(point);
+                if (row >= 0) {
+                    self->drag_row_ = row;
+                    self->drag_start_x_ = point.x;
+                    self->drag_start_value_ = self->delegate_.parameter_value(self->row_param(row));
+                    self->delegate_.begin_parameter_gesture(self->row_param(row));
+                    SetCapture(hwnd);
+                }
+                return 0;
+            }
+            case WM_LBUTTONUP:
+                if (self->drag_row_ >= 0) {
+                    self->cancel_drag();
+                    ReleaseCapture();
+                }
+                return 0;
+            case WM_LBUTTONDBLCLK: {
+                const POINT point{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
+                const int row = self->hit_row(point);
+                if (row >= 0) {
+                    self->cancel_drag();
+                    const ParamId id = self->row_param(row);
+                    self->delegate_.begin_parameter_gesture(id);
+                    self->set_row_value(row, param_default(id));
+                    self->delegate_.end_parameter_gesture(id);
+                    ReleaseCapture();
+                }
+                return 0;
+            }
+            case WM_MOUSEWHEEL: {
+                POINT point{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
+                ScreenToClient(hwnd, &point);
+                const int row = self->hit_row(point);
+                if (row >= 0) {
+                    const ParamId id = self->row_param(row);
+                    const double direction = GET_WHEEL_DELTA_WPARAM(wparam) > 0 ? 1.0 : -1.0;
+                    const double step = (wparam & MK_SHIFT) != 0 ? 1.0 : 10.0;
+                    self->delegate_.begin_parameter_gesture(id);
+                    self->set_row_value(row, self->delegate_.parameter_value(id) + direction * step);
+                    self->delegate_.end_parameter_gesture(id);
+                }
+                return 0;
+            }
+            case WM_CAPTURECHANGED:
+                self->cancel_drag();
+                return 0;
+            case WM_CLOSE:
+                self->hide();
+                return 0;
+            case WM_DESTROY:
+                KillTimer(hwnd, refresh_timer_id);
+                self->hwnd_ = nullptr;
+                return 0;
+            default:
+                break;
+        }
+        return DefWindowProcW(hwnd, message, wparam, lparam);
+    }
+
+private:
+    GuiDelegate& delegate_;
+    HWND hwnd_ = nullptr;
+    bool floating_ = false;
+    double scale_ = 1.0;
+    std::uint32_t width_ = editor_base_width;
+    std::uint32_t height_ = editor_base_height;
+    int drag_row_ = -1;
+    int hover_row_ = -1;
+    bool hover_load_ = false;
+    int drag_start_x_ = 0;
+    double drag_start_value_ = 0.0;
+};
+
+bool register_window_class() noexcept {
+    WNDCLASSEXW window_class{};
+    window_class.cbSize = sizeof(window_class);
+    window_class.style = CS_DBLCLKS | CS_HREDRAW | CS_VREDRAW;
+    window_class.lpfnWndProc = &Win32Editor::window_proc;
+    window_class.hInstance = module_handle;
+    window_class.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    window_class.lpszClassName = window_class_name;
+    if (RegisterClassExW(&window_class) != 0)
+        return true;
+    return GetLastError() == ERROR_CLASS_ALREADY_EXISTS;
+}
+
+bool initialize_editor() noexcept {
+    std::lock_guard<std::mutex> lock(module_mutex);
+    if (module_users++ == 0) {
+        module_handle = get_module_handle();
+        if (module_handle == nullptr || !register_window_class()) {
+            --module_users;
+            module_handle = nullptr;
+            return false;
+        }
+    }
+    return true;
+}
+
+void shutdown_editor() noexcept {
+    std::lock_guard<std::mutex> lock(module_mutex);
+    if (module_users == 0)
+        return;
+    if (--module_users == 0) {
+        UnregisterClassW(window_class_name, module_handle);
+        module_handle = nullptr;
+    }
+}
+
+}
+
+Editor* create_editor(GuiDelegate& delegate) noexcept {
+    if (!initialize_editor())
+        return nullptr;
+    Win32Editor* editor = new (std::nothrow) Win32Editor(delegate);
+    if (editor == nullptr) {
+        shutdown_editor();
+        return nullptr;
+    }
+    return editor;
+}
+
+}
