@@ -29,6 +29,8 @@ Der **Loop-Modus** wirkt global auf alle geladenen Regionen:
 - **Ein:** Jedes Sample loopt. Vorhandene gültige Loop-Punkte werden verwendet; ohne gültige Loop-Punkte loopt das ganze Sample. Bei `one_shot` führt das Loslassen der Taste nun in die Release-Phase, damit die Stimme nicht endlos weiterläuft.
 - **Aus:** Kein Sample loopt; die sonstige Hüllkurven- und `one_shot`-Logik bleibt bestehen.
 
+Bei **Ein** wird die Loop-Naht mit einer automatischen Equal-Power-Überblendung von etwa 10 ms weicher gemacht. Das Loop-Ende wird dabei in den Loop-Anfang überblendet. **Auto** behält das ursprüngliche SFZ-Loop-Verhalten ohne zusätzliche Überblendung. Bei Loops mit weniger als vier Sample-Frames wird die Überblendung zum Schutz übersprungen.
+
 Der **Panorama-Regler** reicht von 100 % links über **Mitte** bis 100 % rechts. Er arbeitet als Balance-Regler: In der Mitte bleiben beide Kanäle unverändert, nach links wird der rechte Kanal leiser und nach rechts der linke. Doppelklick setzt ihn auf Mitte. Loop-Modus und Panorama lassen sich wie die anderen Regler über CLAP automatisieren und werden zusammen mit dem SFZ-Pfad im REAPER-Projekt gespeichert. Projekt-Stände der vorherigen Version bleiben lesbar und verwenden dabei **Auto** und **Mitte**.
 
 ## Unterstützte WAV-Formate
@@ -117,7 +119,7 @@ C:\Users\<dein-benutzername>\AppData\Local\Programs\Common\CLAP\anachronaut.clap
 
 ## Tests und Entwicklung
 
-Die Tests decken den SFZ-Parser, WAV-Formate, Round Robin, Loops und Loop-Übersteuerung, Panorama, Hüllkurven, Stimmenbegrenzung, CLAP-Metadaten, MIDI-/CLAP-Noten, sample-genaue Verarbeitung, aktuelle und ältere Projekt-Stände sowie Parameter-Übertragung ab.
+Die Tests decken den SFZ-Parser, WAV-Formate, Round Robin, Loops, Loop-Übersteuerung und Loop-Überblendung, Panorama, Hüllkurven, Stimmenbegrenzung, CLAP-Metadaten, MIDI-/CLAP-Noten, sample-genaue Verarbeitung, aktuelle und ältere Projekt-Stände sowie Parameter-Übertragung ab.
 
 Unter Linux ist die Oberfläche bewusst nur ein Stub; der Windows-Build enthält die echte Win32-Oberfläche. Die GitHub-Actions führen Builds und Tests mit MSVC unter Windows und mit GNU C++ unter Linux aus.
 

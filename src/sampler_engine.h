@@ -82,6 +82,11 @@ private:
     [[nodiscard]] bool is_looping(const Voice& voice) const noexcept;
     void loop_boundaries(const Voice& voice, std::size_t frames,
                          std::size_t& loop_start, std::size_t& loop_end) const noexcept;
+    [[nodiscard]] double loop_crossfade_frames(const Voice& voice,
+        std::size_t loop_start, std::size_t loop_end) const noexcept;
+    void wrap_position(Voice& voice, std::size_t loop_start, std::size_t loop_end) const noexcept;
+    [[nodiscard]] static float interpolated_sample(const Sample& sample, double position,
+        std::size_t loop_start, std::size_t loop_end, bool looping, std::size_t channel) noexcept;
 
     template <typename T>
     void render_add(T* left, T* right, std::size_t frames) noexcept;

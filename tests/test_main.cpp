@@ -493,6 +493,52 @@ void test_loop_override_and_panorama() {
         "intermediate panorama attenuates only the opposite channel");
 }
 
+void test_forced_loop_crossfade() {
+    std::vector<float> values(40, 0.0f);
+    for (std::size_t i = 30; i < values.size(); ++i)
+        values[i] = static_cast<float>(i - 30) / 9.0f;
+    auto sample = make_sample(values, 1000);
+    auto instrument = make_instrument(sample);
+    SamplerEngine engine;
+    engine.set_sample_rate(1000);
+    engine.set_loop_override(LoopOverride::enabled);
+    engine.set_instrument(instrument.get());
+    engine.note_on(60, 127, 0, 1);
+    std::vector<float> left(41, 0.0f);
+    std::vector<float> right(41, 0.0f);
+    engine.render_add_float(left.data(), right.data(), left.size());
+    const double pi = std::acos(-1.0);
+    check(std::abs(left[30]) < 0.0001f, "crossfade starts without an additional jump");
+    check(std::abs(left[35] - (5.0 / 9.0) * std::cos(0.5 * pi / 2.0)) < 0.0001,
+        "crossfade attenuates the loop tail with an equal-power curve");
+    check(std::abs(left[39] - std::cos(0.9 * pi / 2.0)) < 0.0001,
+        "crossfade reaches the loop boundary smoothly");
+    check(std::abs(left[40]) < 0.0001f && std::abs(left[40] - left[39]) < 0.2f,
+        "wrapped loop no longer jumps from full tail level to the head");
+    check(left == right, "crossfade preserves centered stereo output");
+    check(engine.active_voices() == 1 && std::abs(engine.voice_info(0).position - 11.0) < 0.0001,
+        "crossfade wrap continues at the overlapped loop position");
+
+    instrument->regions[0].loop_mode = LoopMode::loop_continuous;
+    engine.set_loop_override(LoopOverride::automatic);
+    engine.set_instrument(instrument.get());
+    engine.note_on(60, 127, 0, 2);
+    std::fill(left.begin(), left.end(), 0.0f);
+    engine.render_add_float(left.data(), nullptr, left.size());
+    check(std::abs(left[39] - 1.0f) < 0.0001f && std::abs(left[40]) < 0.0001f,
+        "automatic mode keeps the original SFZ loop behavior");
+
+    auto short_sample = make_sample(std::vector<float>{1.0f, 2.0f, 3.0f}, 1000);
+    auto short_instrument = make_instrument(short_sample);
+    engine.set_loop_override(LoopOverride::enabled);
+    engine.set_instrument(short_instrument.get());
+    engine.note_on(60, 127, 0, 3);
+    std::vector<float> short_output(6, 0.0f);
+    engine.render_add_float(short_output.data(), nullptr, short_output.size());
+    check_output(short_output, {1.0f, 2.0f, 3.0f, 1.0f, 2.0f, 3.0f},
+        "very short loops bypass crossfade and retain their original wrapping");
+}
+
 }
 
 int main() {
@@ -503,6 +549,7 @@ int main() {
     test_envelope_and_end();
     test_loop_and_voice_limit();
     test_loop_override_and_panorama();
+    test_forced_loop_crossfade();
     if (failures != 0) {
         std::cerr << failures << " test(s) failed\n";
         return 1;

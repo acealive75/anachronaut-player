@@ -4,6 +4,12 @@
 #include <cmath>
 
 namespace anachronaut {
+namespace {
+
+constexpr double loop_crossfade_seconds = 0.010;
+constexpr double half_pi = 1.57079632679489661923;
+
+}
 
 SamplerEngine::SamplerEngine() noexcept {
     round_robin_next_.fill(1);
@@ -256,6 +262,52 @@ void SamplerEngine::loop_boundaries(const Voice& voice, std::size_t frames,
         loop_start + 1, frames);
 }
 
+double SamplerEngine::loop_crossfade_frames(const Voice& voice,
+    std::size_t loop_start, std::size_t loop_end) const noexcept {
+    if (loop_override_ != LoopOverride::enabled || loop_end <= loop_start)
+        return 0.0;
+    const double length = static_cast<double>(loop_end - loop_start);
+    if (length < 4.0)
+        return 0.0;
+    const double desired = loop_crossfade_seconds * sample_rate_ * voice.step;
+    if (!std::isfinite(desired) || desired < 1.0)
+        return 0.0;
+    return std::min(desired, length * 0.25);
+}
+
+void SamplerEngine::wrap_position(Voice& voice, std::size_t loop_start,
+    std::size_t loop_end) const noexcept {
+    const double length = static_cast<double>(loop_end - loop_start);
+    const double crossfade = loop_crossfade_frames(voice, loop_start, loop_end);
+    if (crossfade > 0.0) {
+        const double cycle = length - crossfade;
+        voice.position = static_cast<double>(loop_start) + crossfade +
+            std::fmod(voice.position - static_cast<double>(loop_end), cycle);
+        return;
+    }
+    voice.position = static_cast<double>(loop_start) +
+        std::fmod(voice.position - static_cast<double>(loop_start), length);
+}
+
+float SamplerEngine::interpolated_sample(const Sample& sample, double position,
+    std::size_t loop_start, std::size_t loop_end, bool looping, std::size_t channel) noexcept {
+    const std::size_t frames = sample.frames();
+    if (frames == 0 || !std::isfinite(position) || position < 0.0)
+        return 0.0f;
+    const std::size_t index = static_cast<std::size_t>(position);
+    if (index >= frames)
+        return 0.0f;
+    const double fraction = position - std::floor(position);
+    std::size_t next = index + 1;
+    if (looping && next >= loop_end)
+        next = loop_start;
+    else if (next >= frames)
+        next = index;
+    const float current = sample.channel_sample(channel, index);
+    return current + static_cast<float>(fraction) *
+        (sample.channel_sample(channel, next) - current);
+}
+
 bool SamplerEngine::normalize_position(Voice& voice) noexcept {
     if (voice.sample == nullptr || voice.region == nullptr ||
         !std::isfinite(voice.position) || !std::isfinite(voice.step) || voice.step <= 0.0)
@@ -267,19 +319,14 @@ bool SamplerEngine::normalize_position(Voice& voice) noexcept {
     std::size_t loop_end = frames;
     loop_boundaries(voice, frames, loop_start, loop_end);
     const bool looping = is_looping(voice) && loop_end > loop_start;
-    if (looping && voice.position >= static_cast<double>(loop_end)) {
-        const double length = static_cast<double>(loop_end - loop_start);
-        voice.position = static_cast<double>(loop_start) +
-            std::fmod(voice.position - static_cast<double>(loop_start), length);
-    }
     if (voice.position < 0.0)
         voice.position = 0.0;
+    if (looping && voice.position >= static_cast<double>(loop_end))
+        wrap_position(voice, loop_start, loop_end);
     if (voice.position >= static_cast<double>(frames)) {
         if (!looping)
             return false;
-        const double length = static_cast<double>(loop_end - loop_start);
-        voice.position = static_cast<double>(loop_start) +
-            std::fmod(voice.position - static_cast<double>(loop_start), length);
+        wrap_position(voice, loop_start, loop_end);
     }
     return true;
 }
@@ -308,19 +355,35 @@ void SamplerEngine::render_add(T* left, T* right, std::size_t frames) noexcept {
                 voice.active = false;
                 continue;
             }
-            const double fraction = voice.position - std::floor(voice.position);
-            std::size_t next = index + 1;
-            if (is_looping(voice) && next >= loop_end)
-                next = loop_start;
-            else if (next >= frames_in_sample)
-                next = index;
+            const bool looping = is_looping(voice);
+            const double crossfade_frames = looping
+                ? loop_crossfade_frames(voice, loop_start, loop_end) : 0.0;
+            double crossfade_mix = 0.0;
+            double crossfade_position = 0.0;
+            if (crossfade_frames > 0.0) {
+                const double crossfade_start = static_cast<double>(loop_end) - crossfade_frames;
+                if (voice.position >= crossfade_start) {
+                    const double offset = voice.position - crossfade_start;
+                    crossfade_mix = std::clamp(offset / crossfade_frames, 0.0, 1.0);
+                    crossfade_position = static_cast<double>(loop_start) + offset;
+                }
+            }
+            float left_sample = interpolated_sample(*voice.sample, voice.position,
+                loop_start, loop_end, looping, 0);
+            float right_sample = interpolated_sample(*voice.sample, voice.position,
+                loop_start, loop_end, looping, 1);
+            if (crossfade_mix > 0.0) {
+                const float fade_left = interpolated_sample(*voice.sample, crossfade_position,
+                    loop_start, loop_end, looping, 0);
+                const float fade_right = interpolated_sample(*voice.sample, crossfade_position,
+                    loop_start, loop_end, looping, 1);
+                const double angle = crossfade_mix * half_pi;
+                const double main_gain = std::cos(angle);
+                const double fade_gain = std::sin(angle);
+                left_sample = static_cast<float>(left_sample * main_gain + fade_left * fade_gain);
+                right_sample = static_cast<float>(right_sample * main_gain + fade_right * fade_gain);
+            }
             const double gain = envelope_gain(voice) * voice.velocity_gain;
-            const float left_sample = voice.sample->channel_sample(0, index) +
-                static_cast<float>(fraction) *
-                (voice.sample->channel_sample(0, next) - voice.sample->channel_sample(0, index));
-            const float right_sample = voice.sample->channel_sample(1, index) +
-                static_cast<float>(fraction) *
-                (voice.sample->channel_sample(1, next) - voice.sample->channel_sample(1, index));
             if (left != nullptr && right != nullptr) {
                 left[frame] += static_cast<T>(left_sample * left_gain * gain);
                 right[frame] += static_cast<T>(right_sample * right_gain * gain);

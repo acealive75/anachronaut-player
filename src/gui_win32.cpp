@@ -386,7 +386,7 @@ private:
                   22, RGB(255, 220, 170), true, DT_CENTER);
 
         draw_text(dc, layout, delegate_.loaded_name(), layout.rect(310, 88, 928, 124),
-                  23, RGB(230, 230, 234), true, DT_LEFT);
+                  27, RGB(230, 230, 234), true, DT_LEFT);
         draw_text(dc, layout, delegate_.status_text(), layout.rect(310, 124, 928, 158),
                   16, RGB(150, 150, 160), false, DT_LEFT);
 
