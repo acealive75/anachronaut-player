@@ -75,8 +75,16 @@ std::shared_ptr<const Sample> load_wav_sample(const std::filesystem::path& path,
     error.clear();
     std::error_code ecosystem;
     const auto file_size = std::filesystem::file_size(path, ecosystem);
-    if (ecosystem || file_size < 12 || file_size > max_wav_bytes) {
-        error = "WAV-Datei ist nicht lesbar oder zu groß: " + path.u8string();
+    if (ecosystem) {
+        error = "WAV-Datei wurde nicht gefunden oder ist nicht lesbar: " + path.u8string();
+        return nullptr;
+    }
+    if (file_size < 12) {
+        error = "WAV-Datei ist zu klein oder beschädigt: " + path.u8string();
+        return nullptr;
+    }
+    if (file_size > max_wav_bytes) {
+        error = "WAV-Datei überschreitet das Limit von 512 MiB: " + path.u8string();
         return nullptr;
     }
 

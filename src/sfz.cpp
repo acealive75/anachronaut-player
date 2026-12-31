@@ -55,39 +55,77 @@ std::vector<std::string> split_header_fragments(const std::string& line) {
     return fragments;
 }
 
-std::vector<std::string> tokenize(const std::string& line) {
-    std::vector<std::string> tokens;
-    std::string current;
-    bool quoted = false;
-    for (std::size_t i = 0; i < line.size(); ++i) {
-        const char c = line[i];
-        if (c == '"') {
-            quoted = !quoted;
-            continue;
-        }
-        if (!quoted && c == '/' && i + 1 < line.size() && line[i + 1] == '/')
-            break;
-        if (!quoted && std::isspace(static_cast<unsigned char>(c)) != 0) {
-            if (!current.empty()) {
-                tokens.push_back(current);
-                current.clear();
-            }
-        } else {
-            current.push_back(c);
-        }
+bool comment_at(const std::string& text, std::size_t position) noexcept {
+    return position + 1 < text.size() && text[position] == '/' && text[position + 1] == '/';
+}
+
+bool assignment_at(const std::string& text, std::size_t position) noexcept {
+    if (position >= text.size() || std::isspace(static_cast<unsigned char>(text[position])) != 0)
+        return false;
+    const std::size_t equals = text.find('=', position);
+    if (equals == std::string::npos || equals == position)
+        return false;
+    for (std::size_t i = position; i < equals; ++i) {
+        if (std::isspace(static_cast<unsigned char>(text[i])) != 0 || comment_at(text, i))
+            return false;
     }
-    if (!current.empty())
-        tokens.push_back(current);
-    return tokens;
+    return true;
 }
 
 void parse_assignments(const std::string& text, Values& values) {
-    for (const auto& token : tokenize(text)) {
-        const std::size_t equals = token.find('=');
-        if (equals == std::string::npos || equals == 0)
+    std::size_t cursor = 0;
+    while (cursor < text.size()) {
+        while (cursor < text.size() && std::isspace(static_cast<unsigned char>(text[cursor])) != 0)
+            ++cursor;
+        if (cursor >= text.size() || comment_at(text, cursor))
+            break;
+        if (!assignment_at(text, cursor)) {
+            while (cursor < text.size() &&
+                   std::isspace(static_cast<unsigned char>(text[cursor])) == 0 &&
+                   !comment_at(text, cursor))
+                ++cursor;
             continue;
-        const std::string key = lower(trim(token.substr(0, equals)));
-        const std::string value = trim(token.substr(equals + 1));
+        }
+
+        const std::size_t equals = text.find('=', cursor);
+        const std::string key = lower(text.substr(cursor, equals - cursor));
+        std::size_t value_begin = equals + 1;
+        while (value_begin < text.size() &&
+               (text[value_begin] == ' ' || text[value_begin] == '\t'))
+            ++value_begin;
+        std::size_t value_end = value_begin;
+        std::size_t next_cursor = value_begin;
+        const bool quoted = value_begin < text.size() && text[value_begin] == '"';
+        if (quoted) {
+            ++value_begin;
+            value_end = value_begin;
+            while (value_end < text.size() && text[value_end] != '"')
+                ++value_end;
+            next_cursor = value_end < text.size() ? value_end + 1 : value_end;
+        } else if (key == "sample" || key == "default_path") {
+            while (value_end < text.size() && !comment_at(text, value_end)) {
+                if (std::isspace(static_cast<unsigned char>(text[value_end])) != 0) {
+                    std::size_t next = value_end;
+                    while (next < text.size() &&
+                           std::isspace(static_cast<unsigned char>(text[next])) != 0)
+                        ++next;
+                    if (next >= text.size() || comment_at(text, next) || assignment_at(text, next))
+                        break;
+                    value_end = next;
+                } else {
+                    ++value_end;
+                }
+            }
+            next_cursor = value_end;
+        } else {
+            while (value_end < text.size() &&
+                   std::isspace(static_cast<unsigned char>(text[value_end])) == 0 &&
+                   !comment_at(text, value_end))
+                ++value_end;
+            next_cursor = value_end;
+        }
+
+        const std::string value = trim(text.substr(value_begin, value_end - value_begin));
         if (!key.empty() && !value.empty()) {
             values[key] = value;
             if (key == "key") {
@@ -96,6 +134,7 @@ void parse_assignments(const std::string& text, Values& values) {
                 values["pitch_keycenter"] = value;
             }
         }
+        cursor = next_cursor;
     }
 }
 
@@ -301,29 +340,55 @@ LoadResult load_sfz(const std::filesystem::path& path) {
                 return;
             }
 
-            std::filesystem::path resolved = sample_path(*sample_value);
+            const std::filesystem::path sample_name = sample_path(*sample_value);
+            const std::string* default_path = find_value(region_values, {"default_path"});
+            if (default_path == nullptr)
+                default_path = find_value(control_values, {"default_path"});
+            std::filesystem::path resolved = sample_name;
             if (resolved.is_relative()) {
-                const std::string* default_path = find_value(control_values, {"default_path"});
                 if (default_path != nullptr)
                     resolved = sample_path(*default_path) / resolved;
                 resolved = base_directory / resolved;
             }
-            resolved = resolved.lexically_normal();
-            const std::string cache_key = resolved.u8string();
-            auto sample_it = sample_cache.find(cache_key);
-            if (sample_it == sample_cache.end()) {
-                std::string wav_error;
-                auto sample = load_wav_sample(resolved, wav_error);
-                if (sample == nullptr) {
-                    instrument->warnings.push_back(wav_error);
-                    region_values.clear();
-                    return;
+            std::vector<std::filesystem::path> candidates;
+            auto add_candidate = [&](std::filesystem::path candidate) {
+                candidate = candidate.lexically_normal();
+                if (std::find(candidates.begin(), candidates.end(), candidate) == candidates.end())
+                    candidates.push_back(std::move(candidate));
+            };
+            add_candidate(resolved);
+            if (sample_name.has_root_directory() && !sample_name.has_root_name()) {
+                if (default_path != nullptr)
+                    add_candidate(base_directory / sample_path(*default_path) / sample_name.relative_path());
+                add_candidate(base_directory / sample_name.relative_path());
+            }
+
+            std::shared_ptr<const Sample> loaded_sample;
+            std::string wav_error;
+            for (const auto& candidate : candidates) {
+                const std::string cache_key = candidate.u8string();
+                const auto sample_it = sample_cache.find(cache_key);
+                if (sample_it != sample_cache.end()) {
+                    loaded_sample = sample_it->second;
+                    break;
                 }
-                sample_it = sample_cache.emplace(cache_key, std::move(sample)).first;
+                std::string candidate_error;
+                auto sample = load_wav_sample(candidate, candidate_error);
+                if (sample != nullptr) {
+                    loaded_sample = sample;
+                    sample_cache.emplace(cache_key, std::move(sample));
+                    break;
+                }
+                wav_error = std::move(candidate_error);
+            }
+            if (loaded_sample == nullptr) {
+                instrument->warnings.push_back(wav_error);
+                region_values.clear();
+                return;
             }
 
             Region region;
-            region.sample = sample_it->second;
+            region.sample = std::move(loaded_sample);
             if (const auto it = region_values.find("key"); it != region_values.end()) {
                 bool ok = false;
                 const int key = note_value(it->second, ok);

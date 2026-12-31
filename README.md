@@ -7,7 +7,7 @@ Anachronaut Player ist ein natives CLAP-Instrument für Windows 11 und REAPER 7.
 ## Funktionen der ersten Version
 
 - SFZ-Dateien und referenzierte WAV-Samples von der Festplatte laden
-- Relative Sample-Pfade, `default_path`, Anführungszeichen und Leerzeichen in Dateinamen
+- Relative Sample-Pfade, `default_path`, Leerzeichen in Dateinamen – auch ohne Anführungszeichen – und führende Windows-Backslashes
 - Key-/Velocity-Bereiche, `pitch_keycenter`, `transpose`, `tune` und `volume`
 - `ampeg_attack` und `ampeg_release`
 - Round Robin über `seq_length` und `seq_position`

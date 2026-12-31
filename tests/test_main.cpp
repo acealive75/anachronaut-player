@@ -136,6 +136,23 @@ void test_wav_and_sfz() {
     check(multiple.ok() && multiple.instrument->regions.size() == 2,
         "multiple headers on one line are parsed without reading comments as headers");
 
+    const auto rooted_samples = directory / "Novachord" / "Novachord Octave Strings";
+    std::filesystem::create_directories(rooted_samples);
+    write_wav(rooted_samples / "Octave Strings01 C2.wav", std::vector<float>(32, 0.5f), {});
+    write_text(directory / "rooted.sfz",
+        "// Novachord Octave Strings\n"
+        "<group>\n"
+        "<region> sample=\\Novachord\\Novachord Octave Strings\\Octave Strings01 C2.wav key=36 lokey=0 hikey=38\n");
+    const auto rooted = load_sfz(directory / "rooted.sfz");
+    check(rooted.ok() && rooted.instrument->regions.size() == 1,
+        "unquoted spaces and leading backslashes in sample paths load");
+    if (rooted.ok() && !rooted.instrument->regions.empty()) {
+        const auto& region = rooted.instrument->regions[0];
+        check(region.sample->path.find("Octave Strings01 C2.wav") != std::string::npos &&
+            region.key_center == 36 && region.lo_key == 0 && region.hi_key == 38,
+            "the complete unquoted sample path and following opcodes are preserved");
+    }
+
     write_text(directory / "broken.sfz", "<region> sample=missing.wav\n");
     const auto broken = load_sfz(directory / "broken.sfz");
     check(!broken.ok() && !broken.error.empty(), "missing samples produce a useful load error");
