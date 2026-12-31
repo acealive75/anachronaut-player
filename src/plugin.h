@@ -86,16 +86,18 @@ private:
 
     std::atomic<double> attack_ms_{param_default(ParamId::attack_offset)};
     std::atomic<double> release_ms_{param_default(ParamId::release_offset)};
+    std::atomic<double> loop_mode_{param_default(ParamId::loop_mode)};
+    std::atomic<double> panorama_{param_default(ParamId::panorama)};
     std::atomic<bool> parameters_dirty_{true};
 
     ParameterQueue parameter_queue_;
     std::atomic_flag parameter_queue_lock_ = ATOMIC_FLAG_INIT;
-    std::array<std::atomic<std::uint64_t>, 2> parameter_epochs_{};
-    std::array<std::atomic<std::uint64_t>, 2> overflow_epochs_{};
-    std::array<std::atomic<double>, 2> overflow_values_{};
-    std::array<std::atomic<bool>, 2> gui_gesture_active_{};
-    std::uint64_t sent_value_epochs_[2] = {0, 0};
-    bool host_gesture_active_[2] = {false, false};
+    std::array<std::atomic<std::uint64_t>, param_count> parameter_epochs_{};
+    std::array<std::atomic<std::uint64_t>, param_count> overflow_epochs_{};
+    std::array<std::atomic<double>, param_count> overflow_values_{};
+    std::array<std::atomic<bool>, param_count> gui_gesture_active_{};
+    std::uint64_t sent_value_epochs_[param_count] = {};
+    bool host_gesture_active_[param_count] = {};
 
     std::string display_path_;
     std::string loaded_name_;

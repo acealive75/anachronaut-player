@@ -22,8 +22,14 @@ constexpr wchar_t window_class_name[] = L"AnachronautPlayerWindow";
 constexpr UINT_PTR refresh_timer_id = 1;
 constexpr double track_x = 300.0;
 constexpr double track_width = 440.0;
-constexpr double row_y[2] = {214.0, 334.0};
+constexpr double row_y[3] = {214.0, 334.0, 526.0};
 constexpr double track_height = 54.0;
+constexpr double loop_x = track_x;
+constexpr double loop_y = 436.0;
+constexpr double loop_width = track_width;
+constexpr double loop_height = 60.0;
+constexpr double loop_gap = 8.0;
+constexpr double loop_button_width = (loop_width - 2.0 * loop_gap) / 3.0;
 
 HINSTANCE module_handle = nullptr;
 std::mutex module_mutex;
@@ -213,7 +219,11 @@ public:
 
 private:
     ParamId row_param(int row) const noexcept {
-        return row == 0 ? ParamId::attack_offset : ParamId::release_offset;
+        if (row == 0)
+            return ParamId::attack_offset;
+        if (row == 1)
+            return ParamId::release_offset;
+        return ParamId::panorama;
     }
 
     void update_size_from_scale() noexcept {
@@ -278,7 +288,7 @@ private:
         GetClientRect(hwnd_, &client);
         const Layout layout(client);
         const POINT point = layout.point(client_point);
-        for (int row = 0; row < 2; ++row) {
+        for (int row = 0; row < 3; ++row) {
             if (point.x >= track_x - 24 && point.x <= track_x + track_width + 24 &&
                 point.y >= row_y[row] - 20 && point.y <= row_y[row] + track_height + 20)
                 return row;
@@ -294,8 +304,31 @@ private:
         return point.x >= 32 && point.x <= 280 && point.y >= 92 && point.y <= 150;
     }
 
+    int hit_loop_button(POINT client_point) const noexcept {
+        RECT client{};
+        GetClientRect(hwnd_, &client);
+        const Layout layout(client);
+        const POINT point = layout.point(client_point);
+        if (point.y < loop_y || point.y > loop_y + loop_height)
+            return -1;
+        for (int button = 0; button < 3; ++button) {
+            const double x = loop_x + button * (loop_button_width + loop_gap);
+            if (point.x >= x && point.x <= x + loop_button_width)
+                return button;
+        }
+        return -1;
+    }
+
+    void set_loop_mode(int mode) noexcept {
+        mode = std::clamp(mode, 0, 2);
+        delegate_.begin_parameter_gesture(ParamId::loop_mode);
+        delegate_.set_parameter_from_gui(ParamId::loop_mode, mode);
+        delegate_.end_parameter_gesture(ParamId::loop_mode);
+        refresh();
+    }
+
     void set_row_value(int row, double value) noexcept {
-        if (row < 0 || row > 1)
+        if (row < 0 || row > 2)
             return;
         const ParamId id = row_param(row);
         delegate_.set_parameter_from_gui(id, coerce_param(id, value));
@@ -345,8 +378,6 @@ private:
 
         draw_text(dc, layout, "ANACHRONAUT PLAYER", layout.rect(32, 22, 700, 70),
                   32, RGB(170, 170, 178), true, DT_LEFT);
-        draw_text(dc, layout, "SFZ · WAV · ROUND ROBIN", layout.rect(660, 28, 928, 66),
-                  17, RGB(255, 183, 77), true, DT_RIGHT);
 
         RECT load_rect = layout.rect(32, 92, 280, 150);
         HBRUSH load_brush = CreateSolidBrush(hover_load_ ? RGB(184, 115, 36) : RGB(72, 48, 25));
@@ -363,16 +394,44 @@ private:
 
         draw_row(dc, layout, 0, L"Attack +", L"ms");
         draw_row(dc, layout, 1, L"Release +", L"ms");
-        draw_text(dc, layout, "Ziehen: ändern     Doppelklick: 0     Mausrad: ±10 ms     Shift: ±1 ms",
-                  layout.rect(32, 452, 928, 482), 16, RGB(135, 135, 145), false, DT_LEFT);
-        draw_text(dc, layout, "SFZ-Wiedergabe · Attack/Release als zusätzliche Zeit in Millisekunden",
-                  layout.rect(32, 490, 928, 520), 15, RGB(100, 100, 112), false, DT_LEFT);
+        draw_loop_control(dc, layout);
+        draw_row(dc, layout, 2, L"Panorama", L"%");
+        draw_text(dc, layout, "Ziehen: ändern     Doppelklick: 0 / Mitte     Mausrad: ±10     Shift: ±1",
+                  layout.rect(32, 672, 928, 702), 16, RGB(135, 135, 145), false, DT_LEFT);
 
         BitBlt(window_dc, 0, 0, width, height, dc, 0, 0, SRCCOPY);
         SelectObject(dc, old_bitmap);
         DeleteObject(bitmap);
         DeleteDC(dc);
         EndPaint(hwnd_, &paint_struct);
+    }
+
+    void draw_loop_control(HDC dc, const Layout& layout) noexcept {
+        draw_wide_text(dc, layout, L"Loop-Modus", layout.rect(32, loop_y - 4, 270, loop_y + 64),
+                       27, RGB(225, 225, 230), true, DT_LEFT);
+        const wchar_t* labels[3] = {L"Auto", L"Ein", L"Aus"};
+        const wchar_t* descriptions[3] = {L"SFZ-Vorgabe", L"Immer loopen", L"Nie loopen"};
+        const int selected = static_cast<int>(std::lround(
+            delegate_.parameter_value(ParamId::loop_mode)));
+        for (int button = 0; button < 3; ++button) {
+            const double x = loop_x + button * (loop_button_width + loop_gap);
+            RECT rect = layout.rect(x, loop_y, x + loop_button_width, loop_y + loop_height);
+            const bool active = selected == button;
+            const bool hovered = hover_loop_ == button;
+            HBRUSH brush = CreateSolidBrush(active ? RGB(184, 115, 36) :
+                hovered ? RGB(72, 48, 25) : RGB(38, 38, 44));
+            FillRect(dc, &rect, brush);
+            DeleteObject(brush);
+            frame_rect(dc, rect, active || hovered ? RGB(255, 183, 77) : RGB(70, 70, 78),
+                layout.length(active ? 2 : 1));
+            draw_wide_text(dc, layout, labels[button], rect, 24,
+                active ? RGB(255, 220, 170) : RGB(180, 180, 190), true, DT_CENTER);
+        }
+        if (selected >= 0 && selected < 3) {
+            draw_wide_text(dc, layout, descriptions[selected],
+                layout.rect(770, loop_y - 4, 928, loop_y + 64),
+                18, RGB(255, 183, 77), true, DT_RIGHT);
+        }
     }
 
     void draw_row(HDC dc, const Layout& layout, int row, const wchar_t* label,
@@ -388,17 +447,42 @@ private:
         DeleteObject(track_brush);
         const double fraction = std::clamp((value - param_min(id)) / (param_max(id) - param_min(id)), 0.0, 1.0);
         RECT fill = track;
-        fill.right = track.left + static_cast<LONG>(std::lround((track.right - track.left) * fraction));
+        LONG center = track.left;
+        if (id == ParamId::panorama) {
+            center = track.left + (track.right - track.left) / 2;
+            const LONG position = track.left + static_cast<LONG>(
+                std::lround((track.right - track.left) * fraction));
+            fill.left = std::min(center, position);
+            fill.right = std::max(center, position);
+        } else {
+            fill.right = track.left + static_cast<LONG>(
+                std::lround((track.right - track.left) * fraction));
+        }
         if (fill.right > fill.left) {
             HBRUSH fill_brush = CreateSolidBrush(RGB(184, 115, 36));
             FillRect(dc, &fill, fill_brush);
             DeleteObject(fill_brush);
         }
         frame_rect(dc, track, hover_row_ == row ? RGB(255, 183, 77) : RGB(70, 70, 78), layout.length(1));
+        if (id == ParamId::panorama) {
+            RECT marker{center, track.top, center + layout.length(1), track.bottom};
+            HBRUSH marker_brush = CreateSolidBrush(RGB(255, 183, 77));
+            FillRect(dc, &marker, marker_brush);
+            DeleteObject(marker_brush);
+        }
         wchar_t value_text[64]{};
-        std::swprintf(value_text, 64, L"%.0f %ls", value, unit);
+        if (id == ParamId::panorama) {
+            const int displayed = static_cast<int>(std::lround(value));
+            if (displayed == 0)
+                std::swprintf(value_text, 64, L"Mitte");
+            else
+                std::swprintf(value_text, 64, L"%d %% %ls", std::abs(displayed),
+                    displayed < 0 ? L"links" : L"rechts");
+        } else {
+            std::swprintf(value_text, 64, L"%.0f %ls", value, unit);
+        }
         draw_wide_text(dc, layout, value_text, layout.rect(770, y - 4, 928, y + 58),
-                       25, RGB(255, 183, 77), true, DT_RIGHT);
+                       id == ParamId::panorama ? 21 : 25, RGB(255, 183, 77), true, DT_RIGHT);
     }
 
     void frame_rect(HDC dc, const RECT& rect, COLORREF color, int thickness) noexcept {
@@ -479,6 +563,7 @@ public:
                 } else {
                     self->hover_row_ = self->hit_row(point);
                     self->hover_load_ = self->hit_load_button(point);
+                    self->hover_loop_ = self->hit_loop_button(point);
                     self->refresh();
                 }
                 return 0;
@@ -489,6 +574,11 @@ public:
                 const POINT point{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
                 if (self->hit_load_button(point)) {
                     self->open_file_dialog();
+                    return 0;
+                }
+                const int loop_button = self->hit_loop_button(point);
+                if (loop_button >= 0) {
+                    self->set_loop_mode(loop_button);
                     return 0;
                 }
                 const int row = self->hit_row(point);
@@ -523,10 +613,16 @@ public:
             case WM_MOUSEWHEEL: {
                 POINT point{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
                 ScreenToClient(hwnd, &point);
+                const double direction = GET_WHEEL_DELTA_WPARAM(wparam) > 0 ? 1.0 : -1.0;
+                if (self->hit_loop_button(point) >= 0) {
+                    const int current = static_cast<int>(std::lround(
+                        self->delegate_.parameter_value(ParamId::loop_mode)));
+                    self->set_loop_mode((current + (direction > 0.0 ? 1 : 2)) % 3);
+                    return 0;
+                }
                 const int row = self->hit_row(point);
                 if (row >= 0) {
                     const ParamId id = self->row_param(row);
-                    const double direction = GET_WHEEL_DELTA_WPARAM(wparam) > 0 ? 1.0 : -1.0;
                     const double step = (wparam & MK_SHIFT) != 0 ? 1.0 : 10.0;
                     self->delegate_.begin_parameter_gesture(id);
                     self->set_row_value(row, self->delegate_.parameter_value(id) + direction * step);
@@ -559,6 +655,7 @@ private:
     std::uint32_t height_ = editor_base_height;
     int drag_row_ = -1;
     int hover_row_ = -1;
+    int hover_loop_ = -1;
     bool hover_load_ = false;
     int drag_start_x_ = 0;
     double drag_start_value_ = 0.0;

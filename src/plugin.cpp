@@ -1,6 +1,7 @@
 #include "plugin.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cerrno>
 #include <cmath>
 #include <cstdio>
@@ -13,11 +14,13 @@
 namespace anachronaut {
 namespace {
 
-constexpr std::uint32_t state_version = 1;
+constexpr std::uint32_t state_version = 2;
+constexpr std::size_t state_header_v1_size = 28;
+constexpr std::size_t state_header_size = 44;
 constexpr std::uint32_t max_state_path = 4096;
 
 bool valid_param(ParamId id) noexcept {
-    return id == ParamId::attack_offset || id == ParamId::release_offset;
+    return param_index(id) >= 0;
 }
 
 void copy_text(char* destination, std::size_t capacity, const char* source) noexcept {
@@ -26,6 +29,26 @@ void copy_text(char* destination, std::size_t capacity, const char* source) noex
     if (source == nullptr)
         source = "";
     std::snprintf(destination, capacity, "%s", source);
+}
+
+bool text_equals(const char* text, const char* expected) noexcept {
+    if (text == nullptr || expected == nullptr)
+        return false;
+    while (*text == ' ' || *text == '\t')
+        ++text;
+    while (*text != '\0' && *expected != '\0') {
+        const auto left = static_cast<unsigned char>(*text);
+        const auto right = static_cast<unsigned char>(*expected);
+        if (std::tolower(left) != std::tolower(right))
+            return false;
+        ++text;
+        ++expected;
+    }
+    if (*expected != '\0')
+        return false;
+    while (*text == ' ' || *text == '\t')
+        ++text;
+    return *text == '\0';
 }
 
 void append_u32(std::vector<std::uint8_t>& data, std::uint32_t value) {
@@ -95,7 +118,7 @@ const clap_plugin_descriptor plugin_descriptor = {
     "",
     "",
     "0.1.0",
-    "SFZ-Sampler mit Round Robin und Hüllkurven-Reglern",
+    "SFZ-Sampler mit Round Robin, Loop-Modus und Panorama",
     descriptor_features
 };
 
@@ -437,10 +460,16 @@ const void* Plugin::get_extension_entry(const clap_plugin* plugin, const char* i
 
 
 double Plugin::parameter_value(ParamId id) const noexcept {
-    if (id == ParamId::attack_offset)
-        return attack_ms_.load(std::memory_order_acquire);
-    if (id == ParamId::release_offset)
-        return release_ms_.load(std::memory_order_acquire);
+    switch (id) {
+        case ParamId::attack_offset:
+            return attack_ms_.load(std::memory_order_acquire);
+        case ParamId::release_offset:
+            return release_ms_.load(std::memory_order_acquire);
+        case ParamId::loop_mode:
+            return loop_mode_.load(std::memory_order_acquire);
+        case ParamId::panorama:
+            return panorama_.load(std::memory_order_acquire);
+    }
     return 0.0;
 }
 
@@ -448,10 +477,20 @@ void Plugin::apply_parameter(ParamId id, double value) noexcept {
     if (!valid_param(id))
         return;
     value = coerce_param(id, value);
-    if (id == ParamId::attack_offset)
-        attack_ms_.store(value, std::memory_order_release);
-    else
-        release_ms_.store(value, std::memory_order_release);
+    switch (id) {
+        case ParamId::attack_offset:
+            attack_ms_.store(value, std::memory_order_release);
+            break;
+        case ParamId::release_offset:
+            release_ms_.store(value, std::memory_order_release);
+            break;
+        case ParamId::loop_mode:
+            loop_mode_.store(value, std::memory_order_release);
+            break;
+        case ParamId::panorama:
+            panorama_.store(value, std::memory_order_release);
+            break;
+    }
     parameters_dirty_.store(true, std::memory_order_release);
     const int index = param_index(id);
     parameter_epochs_[index].fetch_add(1, std::memory_order_acq_rel);
@@ -463,6 +502,10 @@ void Plugin::apply_pending_parameters() noexcept {
         return;
     engine_.set_envelope_offsets(attack_ms_.load(std::memory_order_acquire) / 1000.0,
                                  release_ms_.load(std::memory_order_acquire) / 1000.0);
+    const auto loop = static_cast<LoopOverride>(static_cast<int>(
+        loop_mode_.load(std::memory_order_acquire)));
+    engine_.set_loop_override(loop);
+    engine_.set_panorama(panorama_.load(std::memory_order_acquire) / 100.0);
 }
 
 void Plugin::begin_parameter_gesture(ParamId id) noexcept {
@@ -477,10 +520,20 @@ void Plugin::set_parameter_from_gui(ParamId id, double value) noexcept {
     if (!valid_param(id))
         return;
     value = coerce_param(id, value);
-    if (id == ParamId::attack_offset)
-        attack_ms_.store(value, std::memory_order_release);
-    else
-        release_ms_.store(value, std::memory_order_release);
+    switch (id) {
+        case ParamId::attack_offset:
+            attack_ms_.store(value, std::memory_order_release);
+            break;
+        case ParamId::release_offset:
+            release_ms_.store(value, std::memory_order_release);
+            break;
+        case ParamId::loop_mode:
+            loop_mode_.store(value, std::memory_order_release);
+            break;
+        case ParamId::panorama:
+            panorama_.store(value, std::memory_order_release);
+            break;
+    }
     parameters_dirty_.store(true, std::memory_order_release);
     const int index = param_index(id);
     const std::uint64_t epoch = parameter_epochs_[index].fetch_add(1, std::memory_order_acq_rel) + 1;
@@ -572,12 +625,11 @@ bool Plugin::emit_parameter_gesture(ParamId id, bool begin,
 }
 
 bool Plugin::reconcile_parameter_gestures(const clap_output_events* out) noexcept {
-    for (int index = 0; index < 2; ++index) {
+    for (std::uint32_t index = 0; index < param_count; ++index) {
         const bool desired = gui_gesture_active_[index].load(std::memory_order_acquire);
         if (desired == host_gesture_active_[index])
             continue;
-        if (!emit_parameter_gesture(index == 0 ? ParamId::attack_offset : ParamId::release_offset,
-                                    desired, out))
+        if (!emit_parameter_gesture(param_id_from_index(index), desired, out))
             return false;
     }
     return true;
@@ -613,11 +665,11 @@ void Plugin::drain_parameter_queue(const clap_output_events* out) noexcept {
         parameter_queue_.tail.store(tail + 1, std::memory_order_release);
     }
 
-    for (int index = 0; index < 2; ++index) {
+    for (std::uint32_t index = 0; index < param_count; ++index) {
         const std::uint64_t epoch = overflow_epochs_[index].load(std::memory_order_acquire);
         if (epoch == 0 || epoch <= sent_value_epochs_[index])
             continue;
-        const ParamId id = index == 0 ? ParamId::attack_offset : ParamId::release_offset;
+        const ParamId id = param_id_from_index(index);
         if (!emit_parameter_value(id, overflow_values_[index].load(std::memory_order_acquire), epoch, out))
             return;
     }
@@ -634,10 +686,7 @@ void Plugin::update_engine_instrument() noexcept {
         engine_.set_sample_rate(sample_rate_);
         engine_sample_rate_ = sample_rate_;
     }
-    if (parameters_dirty_.exchange(false, std::memory_order_acq_rel)) {
-        engine_.set_envelope_offsets(attack_ms_.load(std::memory_order_acquire) / 1000.0,
-                                     release_ms_.load(std::memory_order_acquire) / 1000.0);
-    }
+    apply_pending_parameters();
 }
 
 void Plugin::set_display_instrument(const std::shared_ptr<const Instrument>& instrument,
@@ -728,20 +777,22 @@ void Plugin::refresh_editor() noexcept {
 
 
 std::uint32_t Plugin::params_count_entry(const clap_plugin*) noexcept {
-    return 2;
+    return param_count;
 }
 
 bool Plugin::params_get_info_entry(const clap_plugin* plugin, std::uint32_t index,
                                    clap_param_info* info) noexcept {
-    if (from(plugin) == nullptr || info == nullptr || index >= 2)
+    if (from(plugin) == nullptr || info == nullptr || index >= param_count)
         return false;
     const ParamId id = param_id_from_index(index);
     *info = clap_param_info{};
     info->id = static_cast<clap_id>(id);
     info->flags = CLAP_PARAM_IS_AUTOMATABLE | CLAP_PARAM_REQUIRES_PROCESS;
+    if (id == ParamId::loop_mode)
+        info->flags |= CLAP_PARAM_IS_STEPPED;
     info->cookie = nullptr;
     copy_text(info->name, sizeof(info->name), param_name(id));
-    copy_text(info->module, sizeof(info->module), param_module());
+    copy_text(info->module, sizeof(info->module), param_module(id));
     info->min_value = param_min(id);
     info->max_value = param_max(id);
     info->default_value = param_default(id);
@@ -763,6 +814,23 @@ bool Plugin::params_value_to_text_entry(const clap_plugin* plugin, clap_id id, d
     if (from(plugin) == nullptr || out == nullptr || capacity == 0 || !valid_param(param))
         return false;
     value = coerce_param(param, value);
+    if (param == ParamId::loop_mode) {
+        switch (static_cast<int>(value)) {
+            case 1: copy_text(out, capacity, "Ein"); break;
+            case 2: copy_text(out, capacity, "Aus"); break;
+            default: copy_text(out, capacity, "Auto"); break;
+        }
+        return true;
+    }
+    if (param == ParamId::panorama) {
+        const int displayed = static_cast<int>(std::lround(value));
+        if (displayed == 0)
+            copy_text(out, capacity, "Mitte");
+        else
+            std::snprintf(out, capacity, "%d %% %s", std::abs(displayed),
+                displayed < 0 ? "links" : "rechts");
+        return true;
+    }
     std::snprintf(out, capacity, "%.0f ms", value);
     return true;
 }
@@ -776,17 +844,60 @@ bool Plugin::params_text_to_value_entry(const clap_plugin* plugin, clap_id id,
         ++text;
     if (*text == '\0')
         return false;
+    if (param == ParamId::loop_mode) {
+        if (text_equals(text, "auto")) {
+            *value = 0.0;
+            return true;
+        }
+        if (text_equals(text, "ein")) {
+            *value = 1.0;
+            return true;
+        }
+        if (text_equals(text, "aus")) {
+            *value = 2.0;
+            return true;
+        }
+    }
+    if (param == ParamId::panorama) {
+        if (text_equals(text, "mitte")) {
+            *value = 0.0;
+            return true;
+        }
+        if (text_equals(text, "links")) {
+            *value = -100.0;
+            return true;
+        }
+        if (text_equals(text, "rechts")) {
+            *value = 100.0;
+            return true;
+        }
+    }
     char* end = nullptr;
     errno = 0;
-    const double parsed = std::strtod(text, &end);
+    double parsed = std::strtod(text, &end);
     if (end == text || errno == ERANGE || !std::isfinite(parsed))
         return false;
     while (*end == ' ' || *end == '\t')
         ++end;
-    if (std::strncmp(end, "ms", 2) == 0)
+    if (param != ParamId::loop_mode && param != ParamId::panorama &&
+        std::strncmp(end, "ms", 2) == 0)
         end += 2;
     while (*end == ' ' || *end == '\t')
         ++end;
+    if (param == ParamId::panorama && *end == '%') {
+        ++end;
+        while (*end == ' ' || *end == '\t')
+            ++end;
+    }
+    if (param == ParamId::panorama && *end != '\0') {
+        if (text_equals(end, "links"))
+            parsed = -std::abs(parsed);
+        else if (text_equals(end, "rechts"))
+            parsed = std::abs(parsed);
+        else
+            return false;
+        end += std::strlen(end);
+    }
     if (*end != '\0')
         return false;
     *value = coerce_param(param, parsed);
@@ -857,19 +968,25 @@ bool Plugin::state_save_entry(const clap_plugin* plugin, const clap_ostream* str
         if (path.size() > max_state_path)
             return false;
         std::vector<std::uint8_t> data;
-        data.reserve(28 + path.size());
+        data.reserve(state_header_size + path.size());
         data.push_back('A');
         data.push_back('P');
         data.push_back('N');
         data.push_back('1');
         append_u32(data, state_version);
-        double attack = self->parameter_value(ParamId::attack_offset);
-        double release = self->parameter_value(ParamId::release_offset);
+        const double attack = self->parameter_value(ParamId::attack_offset);
+        const double release = self->parameter_value(ParamId::release_offset);
+        const double loop = self->parameter_value(ParamId::loop_mode);
+        const double panorama = self->parameter_value(ParamId::panorama);
         std::uint64_t bits = 0;
         static_assert(sizeof(bits) == sizeof(attack), "unexpected double size");
         std::memcpy(&bits, &attack, sizeof(bits));
         append_u64(data, bits);
         std::memcpy(&bits, &release, sizeof(bits));
+        append_u64(data, bits);
+        std::memcpy(&bits, &loop, sizeof(bits));
+        append_u64(data, bits);
+        std::memcpy(&bits, &panorama, sizeof(bits));
         append_u64(data, bits);
         append_u32(data, static_cast<std::uint32_t>(path.size()));
         data.insert(data.end(), path.begin(), path.end());
@@ -884,18 +1001,36 @@ bool Plugin::state_load_entry(const clap_plugin* plugin, const clap_istream* str
     if (self == nullptr || stream == nullptr || stream->read == nullptr)
         return false;
     try {
-        std::array<std::uint8_t, 28> header{};
-        if (!read_all(stream, header.data(), header.size()) ||
-            header[0] != 'A' || header[1] != 'P' || header[2] != 'N' || header[3] != '1' ||
-            read_u32(header.data() + 4) != state_version)
+        std::array<std::uint8_t, state_header_size> header{};
+        if (!read_all(stream, header.data(), 8) ||
+            header[0] != 'A' || header[1] != 'P' || header[2] != 'N' || header[3] != '1')
+            return false;
+        const std::uint32_t version = read_u32(header.data() + 4);
+        std::size_t header_size = 0;
+        if (version == 1)
+            header_size = state_header_v1_size;
+        else if (version == state_version)
+            header_size = state_header_size;
+        else
+            return false;
+        if (!read_all(stream, header.data() + 8, header_size - 8))
             return false;
         std::uint64_t bits = read_u64(header.data() + 8);
         double attack = 0.0;
         double release = 0.0;
+        double loop = param_default(ParamId::loop_mode);
+        double panorama = param_default(ParamId::panorama);
         std::memcpy(&attack, &bits, sizeof(attack));
         bits = read_u64(header.data() + 16);
         std::memcpy(&release, &bits, sizeof(release));
-        const std::uint32_t path_size = read_u32(header.data() + 24);
+        std::uint32_t path_size = read_u32(header.data() + 24);
+        if (version == state_version) {
+            bits = read_u64(header.data() + 24);
+            std::memcpy(&loop, &bits, sizeof(loop));
+            bits = read_u64(header.data() + 32);
+            std::memcpy(&panorama, &bits, sizeof(panorama));
+            path_size = read_u32(header.data() + 40);
+        }
         if (path_size > max_state_path)
             return false;
         std::string path(path_size, '\0');
@@ -905,6 +1040,8 @@ bool Plugin::state_load_entry(const clap_plugin* plugin, const clap_istream* str
             return false;
         self->attack_ms_.store(coerce_param(ParamId::attack_offset, attack), std::memory_order_release);
         self->release_ms_.store(coerce_param(ParamId::release_offset, release), std::memory_order_release);
+        self->loop_mode_.store(coerce_param(ParamId::loop_mode, loop), std::memory_order_release);
+        self->panorama_.store(coerce_param(ParamId::panorama, panorama), std::memory_order_release);
         self->parameters_dirty_.store(true, std::memory_order_release);
         if (!path.empty() && !self->load_sfz_file(path))
             return false;

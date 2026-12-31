@@ -74,6 +74,22 @@ void write_u32(std::ostream& stream, std::uint32_t value) {
     stream.write(bytes, 4);
 }
 
+void append_u32(std::vector<std::uint8_t>& data, std::uint32_t value) {
+    for (int shift = 0; shift < 32; shift += 8)
+        data.push_back(static_cast<std::uint8_t>(value >> shift));
+}
+
+void append_u64(std::vector<std::uint8_t>& data, std::uint64_t value) {
+    for (int shift = 0; shift < 64; shift += 8)
+        data.push_back(static_cast<std::uint8_t>(value >> shift));
+}
+
+void append_double(std::vector<std::uint8_t>& data, double value) {
+    std::uint64_t bits = 0;
+    std::memcpy(&bits, &value, sizeof(bits));
+    append_u64(data, bits);
+}
+
 void write_test_wav(const std::filesystem::path& path, const std::vector<float>& samples) {
     std::ofstream stream(path, std::ios::binary);
     stream.write("RIFF", 4);
@@ -244,15 +260,32 @@ void test_factory_and_metadata() {
     const clap_plugin* plugin = factory->create_plugin(factory, &host, descriptor->id);
     require(plugin != nullptr && plugin->init(plugin), "factory create and init");
     const auto* params = params_for(plugin);
-    require(params != nullptr && params->count(plugin) == 2, "parameter count");
+    require(params != nullptr && params->count(plugin) == 4, "parameter count");
     clap_param_info info{};
     require(params->get_info(plugin, 0, &info) && info.id == 1 && info.max_value == 2000.0, "attack info");
     require(params->get_info(plugin, 1, &info) && info.id == 2 && info.max_value == 5000.0, "release info");
+    require(params->get_info(plugin, 2, &info) && info.id == 3 && info.min_value == 0.0 &&
+            info.max_value == 2.0 && info.default_value == 0.0 &&
+            (info.flags & CLAP_PARAM_IS_STEPPED) != 0, "loop mode info");
+    require(params->get_info(plugin, 3, &info) && info.id == 4 && info.min_value == -100.0 &&
+            info.max_value == 100.0 && info.default_value == 0.0, "panorama info");
     char text[64]{};
     require(params->value_to_text(plugin, 1, 12.4, text, sizeof(text)) && std::string(text) == "12 ms", "parameter text");
+    require(params->value_to_text(plugin, 3, 0.0, text, sizeof(text)) && std::string(text) == "Auto", "loop auto text");
+    require(params->value_to_text(plugin, 3, 1.0, text, sizeof(text)) && std::string(text) == "Ein", "loop on text");
+    require(params->value_to_text(plugin, 3, 2.0, text, sizeof(text)) && std::string(text) == "Aus", "loop off text");
+    require(params->value_to_text(plugin, 4, -25.0, text, sizeof(text)) && std::string(text) == "25 % links", "pan left text");
+    require(params->value_to_text(plugin, 4, 0.0, text, sizeof(text)) && std::string(text) == "Mitte", "pan center text");
+    require(params->value_to_text(plugin, 4, 0.4, text, sizeof(text)) && std::string(text) == "Mitte", "rounded pan center text");
+    require(params->value_to_text(plugin, 4, 50.0, text, sizeof(text)) && std::string(text) == "50 % rechts", "pan right text");
     double value = 0.0;
     require(params->text_to_value(plugin, 1, " 25 ms ", &value) && value == 25.0, "parameter parse");
     require(!params->text_to_value(plugin, 1, "not a number", &value), "invalid parameter parse");
+    require(params->text_to_value(plugin, 3, "Ein", &value) && value == 1.0, "loop text parse");
+    require(params->text_to_value(plugin, 3, "aus", &value) && value == 2.0, "loop off text parse");
+    require(params->text_to_value(plugin, 4, "50 % rechts", &value) && value == 50.0, "pan right parse");
+    require(params->text_to_value(plugin, 4, "25 % links", &value) && value == -25.0, "pan left parse");
+    require(params->text_to_value(plugin, 4, "Mitte", &value) && value == 0.0, "pan center parse");
 
     const auto* audio = static_cast<const clap_plugin_audio_ports*>(plugin->get_extension(plugin, CLAP_EXT_AUDIO_PORTS));
     require(audio != nullptr && audio->count(plugin, true) == 0 && audio->count(plugin, false) == 1, "audio port count");
@@ -327,12 +360,14 @@ void test_processing_and_state() {
 
     plugin.set_parameter_from_gui(ParamId::attack_offset, 25.0);
     plugin.set_parameter_from_gui(ParamId::release_offset, 50.0);
+    plugin.set_parameter_from_gui(ParamId::loop_mode, 1.0);
+    plugin.set_parameter_from_gui(ParamId::panorama, -35.0);
     const auto* state = state_for(interface);
     require(state != nullptr, "state extension");
     MemoryStream saved;
     saved.max_chunk = 3;
     auto saved_output = saved.output();
-    require(state->save(interface, &saved_output) && saved.data.size() > 28, "state save partial writes");
+    require(state->save(interface, &saved_output) && saved.data.size() > 44, "state save partial writes");
 
     Plugin restored(&host);
     require(restored.init(), "restored init");
@@ -345,10 +380,43 @@ void test_processing_and_state() {
     require(restored_state->load(restored_interface, &loaded_input), "state load partial reads");
     require(restored.parameter_value(ParamId::attack_offset) == 25.0 &&
             restored.parameter_value(ParamId::release_offset) == 50.0, "state parameter restore");
+    require(restored.parameter_value(ParamId::loop_mode) == 1.0 &&
+            restored.parameter_value(ParamId::panorama) == -35.0, "loop and panorama state restore");
     require(std::string(restored.loaded_name()) == "first", "state instrument restore");
 
     interface->stop_processing(interface);
     interface->deactivate(interface);
+}
+
+void test_legacy_state() {
+    const auto directory = std::filesystem::temp_directory_path() / "anachronaut-plugin-test-data";
+    const auto first_sfz = make_instrument(directory, "first", 0.5f);
+    HostContext context;
+    clap_host host = make_host(context);
+    Plugin plugin(&host);
+    require(plugin.init(), "legacy state plugin init");
+    const clap_plugin* interface = plugin.plugin_interface();
+    MemoryStream saved;
+    saved.data.push_back('A');
+    saved.data.push_back('P');
+    saved.data.push_back('N');
+    saved.data.push_back('1');
+    append_u32(saved.data, 1);
+    append_double(saved.data, 12.5);
+    append_double(saved.data, 30.0);
+    const std::string path = first_sfz.string();
+    append_u32(saved.data, static_cast<std::uint32_t>(path.size()));
+    saved.data.insert(saved.data.end(), path.begin(), path.end());
+    auto input = saved.input();
+    const auto* state = state_for(interface);
+    require(state != nullptr && state->load(interface, &input), "version one state remains readable");
+    require(plugin.parameter_value(ParamId::attack_offset) == 12.5 &&
+            plugin.parameter_value(ParamId::release_offset) == 30.0,
+        "version one envelope values restore");
+    require(plugin.parameter_value(ParamId::loop_mode) == 0.0 &&
+            plugin.parameter_value(ParamId::panorama) == 0.0,
+        "version one state defaults to automatic looping and center panorama");
+    require(std::string(plugin.loaded_name()) == "first", "version one instrument restore");
 }
 
 void test_pending_load_and_parameter_retry() {
@@ -387,6 +455,20 @@ void test_pending_load_and_parameter_retry() {
             output.events[1].type == CLAP_EVENT_PARAM_VALUE &&
             output.events[2].type == CLAP_EVENT_PARAM_GESTURE_END, "gesture order");
     require(output.events[1].value == 75.0, "GUI value delivered");
+
+    OutputEvents loop_output;
+    loop_output.failures_before_success = 1;
+    auto loop_output_interface = loop_output.interface();
+    plugin.begin_parameter_gesture(ParamId::loop_mode);
+    plugin.set_parameter_from_gui(ParamId::loop_mode, 1.0);
+    plugin.end_parameter_gesture(ParamId::loop_mode);
+    params->flush(interface, nullptr, &loop_output_interface);
+    require(loop_output.events.empty(), "failed loop output remains queued");
+    params->flush(interface, nullptr, &loop_output_interface);
+    require(loop_output.events.size() == 3 &&
+            loop_output.events[0].param_id == 3 &&
+            loop_output.events[1].param_id == 3 && loop_output.events[1].value == 1.0 &&
+            loop_output.events[2].param_id == 3, "loop gestures and value delivered");
     interface->stop_processing(interface);
     interface->deactivate(interface);
 }
@@ -396,6 +478,7 @@ void test_pending_load_and_parameter_retry() {
 int main() {
     test_factory_and_metadata();
     test_processing_and_state();
+    test_legacy_state();
     test_pending_load_and_parameter_retry();
     std::cout << "All Anachronaut plug-in tests passed\n";
     return 0;

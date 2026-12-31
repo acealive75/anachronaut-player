@@ -8,6 +8,12 @@
 
 namespace anachronaut {
 
+enum class LoopOverride : std::uint8_t {
+    automatic = 0,
+    enabled = 1,
+    disabled = 2
+};
+
 class SamplerEngine {
 public:
     static constexpr std::size_t max_voices = 64;
@@ -29,6 +35,8 @@ public:
     void set_instrument(const Instrument* instrument) noexcept;
     void set_sample_rate(double sample_rate) noexcept;
     void set_envelope_offsets(double attack_seconds, double release_seconds) noexcept;
+    void set_loop_override(LoopOverride loop_override) noexcept;
+    void set_panorama(double panorama) noexcept;
     void reset() noexcept;
     void note_on(int key, int velocity, int channel, int note_id) noexcept;
     void note_off(int key, int channel, int note_id) noexcept;
@@ -72,6 +80,8 @@ private:
     void advance_envelope(Voice& voice, double seconds) noexcept;
     [[nodiscard]] bool normalize_position(Voice& voice) noexcept;
     [[nodiscard]] bool is_looping(const Voice& voice) const noexcept;
+    void loop_boundaries(const Voice& voice, std::size_t frames,
+                         std::size_t& loop_start, std::size_t& loop_end) const noexcept;
 
     template <typename T>
     void render_add(T* left, T* right, std::size_t frames) noexcept;
@@ -83,6 +93,8 @@ private:
     double sample_rate_ = 48000.0;
     double attack_offset_ = 0.0;
     double release_offset_ = 0.0;
+    LoopOverride loop_override_ = LoopOverride::automatic;
+    double panorama_ = 0.0;
     std::uint64_t next_serial_ = 1;
 };
 

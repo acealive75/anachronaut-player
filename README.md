@@ -1,6 +1,6 @@
 # Anachronaut Player
 
-Anachronaut Player ist ein natives CLAP-Instrument für Windows 11 und REAPER 7. Die erste Version spielt SFZ-Instrumente mit WAV-Samples ab, unterstützt Round Robin und bietet große Attack-/Release-Regler in einem schlichten dunklen Orange-Design.
+Anachronaut Player ist ein natives CLAP-Instrument für Windows 11 und REAPER 7. Die erste Version spielt SFZ-Instrumente mit WAV-Samples ab, unterstützt Round Robin und bietet große Attack-/Release-, Loop- und Panorama-Regler in einem schlichten dunklen Orange-Design.
 
 **SF2 ist in dieser Version nicht enthalten.** Es handelt sich außerdem um einen bewusst begrenzten SFZ-Player, nicht um eine vollständige Implementierung jedes SFZ-Opcodes.
 
@@ -14,13 +14,22 @@ Anachronaut Player ist ein natives CLAP-Instrument für Windows 11 und REAPER 7.
 - `ampeg_attack` und `ampeg_release`
 - Round Robin über `seq_length` und `seq_position`
 - Loops: `no_loop`, `one_shot`, `loop_continuous` und `loop_sustain`
+- Globaler Loop-Modus **Auto / Ein / Aus** für alle Samples
 - Bis zu 64 Stimmen und 64 unabhängige Round-Robin-Gruppen
-- Stereo-Audioausgabe, CLAP- und MIDI-Noten
+- Stereo-Audioausgabe mit globalem Panorama-/Balance-Regler, CLAP- und MIDI-Noten
 - Attack- und Release-Offset in Millisekunden, auch während des Spielens veränderbar
 - Speichern des SFZ-Pfads und der Reglerwerte im REAPER-Projekt über CLAP-State
 - Skalierbare Win32-Oberfläche mit Dateidialog
 
-Die Attack-/Release-Regler addieren ihre Zeit zu den Werten aus der SFZ-Datei. `Attack +` reicht von 0 bis 2000 ms, `Release +` von 0 bis 5000 ms. Doppelklick setzt einen Regler auf 0. Das Mausrad verändert ihn um 10 ms, mit Shift um 1 ms.
+Die Attack-/Release-Regler addieren ihre Zeit zu den Werten aus der SFZ-Datei. `Attack +` reicht von 0 bis 2000 ms, `Release +` von 0 bis 5000 ms. Doppelklick setzt einen Regler auf 0. Das Mausrad verändert ihn um 10, mit Shift um 1.
+
+Der **Loop-Modus** wirkt global auf alle geladenen Regionen:
+
+- **Auto:** Die Loop-Einstellung aus der SFZ-Datei bleibt unverändert.
+- **Ein:** Jedes Sample loopt. Vorhandene gültige Loop-Punkte werden verwendet; ohne gültige Loop-Punkte loopt das ganze Sample. Bei `one_shot` führt das Loslassen der Taste nun in die Release-Phase, damit die Stimme nicht endlos weiterläuft.
+- **Aus:** Kein Sample loopt; die sonstige Hüllkurven- und `one_shot`-Logik bleibt bestehen.
+
+Der **Panorama-Regler** reicht von 100 % links über **Mitte** bis 100 % rechts. Er arbeitet als Balance-Regler: In der Mitte bleiben beide Kanäle unverändert, nach links wird der rechte Kanal leiser und nach rechts der linke. Doppelklick setzt ihn auf Mitte. Loop-Modus und Panorama lassen sich wie die anderen Regler über CLAP automatisieren und werden zusammen mit dem SFZ-Pfad im REAPER-Projekt gespeichert. Projekt-Stände der vorherigen Version bleiben lesbar und verwenden dabei **Auto** und **Mitte**.
 
 ## Unterstützte WAV-Formate
 
@@ -71,7 +80,7 @@ Beim ersten CMake-Lauf wird das CLAP SDK 1.2.2 automatisch heruntergeladen. Daf�
 cd /d K:\
 git clone https://github.com/acealive75/anachronaut-player.git
 cd /d K:\anachronaut-player
-git checkout vibe/sfz-player-53d9b8
+git checkout vibe/loop-mode-53d9b8
 cmake -S . -B build -A x64
 cmake --build build --config Release --parallel
 ctest --test-dir build -C Release --output-on-failure
@@ -108,7 +117,7 @@ C:\Users\<dein-benutzername>\AppData\Local\Programs\Common\CLAP\anachronaut.clap
 
 ## Tests und Entwicklung
 
-Die Tests decken den SFZ-Parser, WAV-Formate, Round Robin, Loops, Hüllkurven, Stimmenbegrenzung, CLAP-Metadaten, MIDI-/CLAP-Noten, sample-genaue Verarbeitung, State sowie Parameter-Übertragung ab.
+Die Tests decken den SFZ-Parser, WAV-Formate, Round Robin, Loops und Loop-Übersteuerung, Panorama, Hüllkurven, Stimmenbegrenzung, CLAP-Metadaten, MIDI-/CLAP-Noten, sample-genaue Verarbeitung, aktuelle und ältere Projekt-Stände sowie Parameter-Übertragung ab.
 
 Unter Linux ist die Oberfläche bewusst nur ein Stub; der Windows-Build enthält die echte Win32-Oberfläche. Die GitHub-Actions führen Builds und Tests mit MSVC unter Windows und mit GNU C++ unter Linux aus.
 

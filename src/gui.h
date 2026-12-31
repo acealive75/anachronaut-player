@@ -41,7 +41,7 @@ public:
 };
 
 constexpr std::uint32_t editor_base_width = 960;
-constexpr std::uint32_t editor_base_height = 540;
+constexpr std::uint32_t editor_base_height = 720;
 constexpr double editor_min_scale = 0.65;
 constexpr double editor_max_scale = 3.0;
 
