@@ -112,7 +112,11 @@ Die Tests decken den SFZ-Parser, WAV-Formate, Round Robin, Loops, Hüllkurven, S
 
 Unter Linux ist die Oberfläche bewusst nur ein Stub; der Windows-Build enthält die echte Win32-Oberfläche. Die GitHub-Actions führen Builds und Tests mit MSVC unter Windows und mit GNU C++ unter Linux aus.
 
-Ein offizieller `clap-validator`-Lauf und ein praktischer Test in deiner REAPER-Installation sind separat durchzuführen. Die automatisierten Tests ersetzen diesen Praxis-Test nicht.
+Ein offizieller `clap-validator`-Lauf ist weiterhin separat durchzuführen. Wiedergabe und GUI wurden vom Nutzer in REAPER 7.86 mit den Instrumenten Novachord Octave Strings und Darkblack bestätigt. Tests mit weiteren SFZ-Dateien bleiben trotzdem sinnvoll.
+
+## Projektnotizen
+
+Die kompakte Übergabe für spätere Arbeitssitzungen steht in [PROJECT-NOTES.md](PROJECT-NOTES.md).
 
 ## Drittanbieter
 
