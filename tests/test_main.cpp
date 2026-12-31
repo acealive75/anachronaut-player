@@ -159,6 +159,58 @@ void test_wav_and_sfz() {
     std::filesystem::remove_all(directory);
 }
 
+void test_includes() {
+    const auto directory = std::filesystem::temp_directory_path() / "anachronaut-player-tests";
+    std::filesystem::remove_all(directory);
+    std::filesystem::create_directories(directory / "maps");
+    std::filesystem::create_directories(directory / "nested");
+    write_wav(directory / "a.wav", std::vector<float>(32, 0.25f), {});
+    write_wav(directory / "b.wav", std::vector<float>(32, 0.75f), {});
+
+    write_text(directory / "maps/first.sfz",
+        "<group> seq_position=1\n"
+        "<region> sample=a.wav key=60\n"
+        "#include \"nested/shared.sfz\"\n");
+    write_text(directory / "nested/shared.sfz", "<region> sample=b.wav key=62\n");
+    write_text(directory / "main.sfz",
+        "<global> seq_length=2\n"
+        "#include \"maps/first.sfz\"\n"
+        "<group> seq_position=2\n"
+        "<region> sample=a.wav key=60\n");
+    const auto loaded = load_sfz(directory / "main.sfz");
+    check(loaded.ok() && loaded.instrument->regions.size() == 3,
+        "nested includes are expanded relative to the main SFZ directory");
+    if (loaded.ok() && loaded.instrument->regions.size() == 3) {
+        check(loaded.instrument->regions[1].sample->path.find("b.wav") != std::string::npos &&
+            loaded.instrument->regions[1].round_robin_position == 1 &&
+            loaded.instrument->regions[2].round_robin_position == 2,
+            "included regions retain samples and round-robin inheritance");
+    }
+
+    write_text(directory / "maps/layer one.sfz", "<region> sample=a.wav key=60\n");
+    write_text(directory / "repeat.sfz",
+        "<master> hivel=31 #include \"maps/layer one.sfz\"\n"
+        "<master> lovel=32 hivel=127\n"
+        "#include \"maps/layer one.sfz\"\n");
+    const auto repeated = load_sfz(directory / "repeat.sfz");
+    check(repeated.ok() && repeated.instrument->regions.size() == 2 &&
+        repeated.instrument->regions[0].hi_velocity == 31 &&
+        repeated.instrument->regions[1].lo_velocity == 32,
+        "repeated includes with quoted spaces preserve master inheritance");
+
+    write_text(directory / "missing_include.sfz",
+        "#include \"maps/missing.sfz\"\n<region> sample=a.wav key=60\n");
+    const auto missing = load_sfz(directory / "missing_include.sfz");
+    check(missing.ok() && !missing.instrument->warnings.empty(),
+        "a missing include leaves a warning without discarding direct regions");
+
+    write_text(directory / "cycle.sfz", "#include \"cycle.sfz\"\n");
+    const auto cycle = load_sfz(directory / "cycle.sfz");
+    check(!cycle.ok() && cycle.error.find("Zykl") != std::string::npos,
+        "include cycles are rejected");
+    std::filesystem::remove_all(directory);
+}
+
 void test_round_robin() {
     const auto directory = std::filesystem::temp_directory_path() / "anachronaut-player-tests";
     std::filesystem::create_directories(directory);
@@ -271,6 +323,7 @@ void test_loop_and_voice_limit() {
 
 int main() {
     test_wav_and_sfz();
+    test_includes();
     test_round_robin();
     test_envelope_and_end();
     test_loop_and_voice_limit();

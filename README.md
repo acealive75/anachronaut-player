@@ -7,6 +7,7 @@ Anachronaut Player ist ein natives CLAP-Instrument für Windows 11 und REAPER 7.
 ## Funktionen der ersten Version
 
 - SFZ-Dateien und referenzierte WAV-Samples von der Festplatte laden
+- Rekursive `#include`-Dateien mit Pfaden relativ zur Haupt-SFZ, einschließlich wiederholter Includes
 - Relative Sample-Pfade, `default_path`, Leerzeichen in Dateinamen – auch ohne Anführungszeichen – und führende Windows-Backslashes
 - Key-/Velocity-Bereiche, `pitch_keycenter`, `transpose`, `tune` und `volume`
 - `ampeg_attack` und `ampeg_release`
@@ -36,14 +37,15 @@ RF64, Wave64, komprimierte Formate, PCM8 und mehr als zwei Kanäle werden nicht 
 Diese Version ist für übersichtliche SFZ-Instrumente gedacht. Nicht implementiert sind unter anderem:
 
 - SF2 und andere Soundfont-Formate
-- generierte Samples wie `sample=*sine` und SFZ-`#include`-Dateien
+- generierte Samples wie `sample=*sine`
+- `#define` und andere Präprozessor-Anweisungen außer `#include`
 - Filter, LFOs, zusätzliche Hüllkurven, Effekte und Modulationsmatrix
 - `ampeg_decay`, `ampeg_sustain`, `ampeg_hold` und weitere Hüllkurven-Parameter
 - Sample-Offsets, alternative Endpunkte, Release-Trigger und Crossfades
 - `group`/`off_by`-Logik, spezielle Trigger-Bedingungen und viele weitere SFZ-Opcodes
 - die vollständige Round-Robin-Semantik aller SFZ-Player
 
-Unbekannte Opcodes werden nicht ausgewertet. Round Robin wird vereinfacht über Sequenzlänge und Key-Bereich gruppiert; Velocity-Layer an derselben Sequenzposition können gemeinsam spielen. Bei `seq_length > 1` wird `seq_position=0` übersprungen. Bitte teste dein konkretes SFZ deshalb zuerst in REAPER.
+Unbekannte Opcodes werden nicht ausgewertet. `#include` wird bis zu 32 Ebenen tief expandiert; die expandierte Datei darf höchstens 64 MiB groß sein. Fehlende Includes erzeugen einen Hinweis, Include-Zyklen werden abgelehnt. Round Robin wird vereinfacht über Sequenzlänge und Key-Bereich gruppiert; Velocity-Layer an derselben Sequenzposition können gemeinsam spielen. Bei `seq_length > 1` wird `seq_position=0` übersprungen. Bitte teste dein konkretes SFZ deshalb zuerst in REAPER.
 
 Beim Laden während der Audio-Wiedergabe wird ein Neustart des Plug-ins beim Host angefordert. Das ist notwendig, damit die Sample-Daten nicht gleichzeitig vom Audio-Thread und vom Lade-Thread verändert werden. In REAPER kann dabei kurz die Wiedergabe unterbrochen werden.
 

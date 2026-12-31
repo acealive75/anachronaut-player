@@ -15,6 +15,8 @@ namespace {
 
 using Values = std::map<std::string, std::string>;
 constexpr std::uint64_t max_sfz_bytes = 16ull * 1024ull * 1024ull;
+constexpr std::uint64_t max_expanded_sfz_bytes = 64ull * 1024ull * 1024ull;
+constexpr unsigned max_include_depth = 32;
 constexpr std::size_t max_round_robin_groups = 64;
 
 std::string lower(std::string value) {
@@ -294,6 +296,129 @@ std::string read_text_file(const std::filesystem::path& path, std::string& error
     return text;
 }
 
+std::filesystem::path absolute_normal_path(const std::filesystem::path& path) {
+    std::error_code ecosystem;
+    const auto absolute = std::filesystem::absolute(path, ecosystem);
+    return (ecosystem ? path : absolute).lexically_normal();
+}
+
+bool parse_include_at(const std::string& text, std::size_t position,
+                      std::string& include_name, std::size_t& end_position) {
+    if (position + 8 > text.size() || text.compare(position, 8, "#include") != 0)
+        return false;
+    if (position > 0 && std::isspace(static_cast<unsigned char>(text[position - 1])) == 0 &&
+        text[position - 1] != '>')
+        return false;
+    std::size_t cursor = position + 8;
+    if (cursor < text.size() && std::isspace(static_cast<unsigned char>(text[cursor])) == 0 &&
+        text[cursor] != '"')
+        return false;
+    while (cursor < text.size() && std::isspace(static_cast<unsigned char>(text[cursor])) != 0)
+        ++cursor;
+    if (cursor >= text.size())
+        return false;
+    if (text[cursor] == '"') {
+        const std::size_t end = text.find('"', cursor + 1);
+        if (end == std::string::npos)
+            return false;
+        include_name = text.substr(cursor + 1, end - cursor - 1);
+        end_position = end + 1;
+    } else {
+        const std::size_t end = text.find_first_of(" \t\r\n", cursor);
+        include_name = text.substr(cursor, end == std::string::npos ? std::string::npos : end - cursor);
+        end_position = end;
+    }
+    return !include_name.empty();
+}
+
+bool expand_sfz_includes(const std::filesystem::path& file_path,
+                         const std::filesystem::path& root_directory,
+                         std::vector<std::filesystem::path>& stack,
+                         std::string& output,
+                         std::vector<std::string>& warnings,
+                         std::string& error,
+                         std::uint64_t& expanded_bytes,
+                         unsigned depth) {
+    if (depth >= max_include_depth) {
+        error = "Zu viele verschachtelte #include-Dateien (Maximum: 32)";
+        return false;
+    }
+    const std::filesystem::path absolute_file = absolute_normal_path(file_path);
+    if (std::find(stack.begin(), stack.end(), absolute_file) != stack.end()) {
+        error = "Zyklisches #include erkannt: " + absolute_file.u8string();
+        return false;
+    }
+
+    std::string read_error;
+    const std::string text = read_text_file(absolute_file, read_error);
+    if (!read_error.empty()) {
+        if (depth == 0) {
+            error = read_error;
+            return false;
+        }
+        warnings.push_back(read_error);
+        return true;
+    }
+    if (text.size() > max_expanded_sfz_bytes - expanded_bytes) {
+        error = "Die expandierte SFZ-Datei überschreitet das Limit von 64 MiB";
+        return false;
+    }
+    expanded_bytes += text.size();
+    stack.push_back(absolute_file);
+    struct StackGuard {
+        std::vector<std::filesystem::path>& entries;
+        ~StackGuard() { entries.pop_back(); }
+    } guard{stack};
+
+    std::size_t cursor = 0;
+    bool quoted = false;
+    while (cursor < text.size()) {
+        if (!quoted && comment_at(text, cursor)) {
+            const std::size_t line_end = text.find('\n', cursor);
+            const std::size_t end = line_end == std::string::npos ? text.size() : line_end + 1;
+            output.append(text, cursor, end - cursor);
+            cursor = end;
+        } else {
+            if (text[cursor] == '"')
+                quoted = !quoted;
+            std::string include_name;
+            std::size_t include_end = cursor;
+            if (!quoted && parse_include_at(text, cursor, include_name, include_end)) {
+                std::filesystem::path include_path = sample_path(include_name);
+                if (include_path.is_relative())
+                    include_path = root_directory / include_path;
+                std::vector<std::filesystem::path> candidates{include_path};
+                if (include_path.has_root_directory() && !include_path.has_root_name())
+                    candidates.push_back(root_directory / include_path.relative_path());
+
+                bool found = false;
+                for (const auto& candidate : candidates) {
+                    std::error_code ecosystem;
+                    const bool exists = std::filesystem::exists(candidate, ecosystem);
+                    if (ecosystem || !exists)
+                        continue;
+                    found = true;
+                    if (!expand_sfz_includes(candidate, root_directory, stack, output, warnings,
+                            error, expanded_bytes, depth + 1))
+                        return false;
+                    break;
+                }
+                if (!found)
+                    warnings.push_back("Include-Datei wurde nicht gefunden: " + include_path.u8string());
+                cursor = include_end == std::string::npos ? text.size() : include_end;
+            } else {
+                output.push_back(text[cursor]);
+                ++cursor;
+            }
+        }
+        if (output.size() > max_expanded_sfz_bytes) {
+            error = "Die expandierte SFZ-Datei überschreitet das Limit von 64 MiB";
+            return false;
+        }
+    }
+    return true;
+}
+
 }
 
 double Region::gain() const noexcept {
@@ -304,8 +429,14 @@ LoadResult load_sfz(const std::filesystem::path& path) {
     LoadResult result;
     try {
         std::string error;
-        const std::string text = read_text_file(path, error);
-        if (!error.empty()) {
+        const std::filesystem::path absolute_file = absolute_normal_path(path);
+        const std::filesystem::path base_directory = absolute_file.parent_path();
+        std::vector<std::filesystem::path> include_stack;
+        std::vector<std::string> include_warnings;
+        std::uint64_t expanded_bytes = 0;
+        std::string text;
+        if (!expand_sfz_includes(absolute_file, base_directory, include_stack, text,
+                include_warnings, error, expanded_bytes, 0)) {
             result.error = error;
             return result;
         }
@@ -313,7 +444,7 @@ LoadResult load_sfz(const std::filesystem::path& path) {
         auto instrument = std::make_shared<Instrument>();
         instrument->source_path = path.u8string();
         instrument->name = path.stem().u8string();
-        const std::filesystem::path base_directory = path.parent_path();
+        instrument->warnings = std::move(include_warnings);
         std::map<std::string, std::shared_ptr<const Sample>> sample_cache;
         Values global_values;
         Values master_values;
