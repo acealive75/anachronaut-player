@@ -410,9 +410,34 @@ void Plugin::handle_midi(const clap_event_midi* midi) noexcept {
         handle_engine_note_on(key, velocity, channel, -1);
     } else if (status == 0x80 || (status == 0x90 && velocity == 0)) {
         handle_engine_note_off(key, channel, -1);
+    } else if (status == 0xb0 && (key == 64 || key == 66)) {
+        handle_pedal(key, velocity >= 64, channel);
     } else if (status == 0xb0 && (key == 120 || key == 123)) {
         handle_all_notes_off();
     }
+}
+
+void Plugin::handle_pedal(int controller, bool down, int channel) noexcept {
+    if (channel < 0 || channel > 15)
+        return;
+    if (controller == 64) {
+        sustain_pedal_down_[channel].store(down, std::memory_order_release);
+        engine_.set_sustain_pedal(channel, down);
+        bool any = false;
+        for (const auto& pedal : sustain_pedal_down_)
+            any = any || pedal.load(std::memory_order_acquire);
+        sustain_pedal_active_.store(any, std::memory_order_release);
+    } else if (controller == 66) {
+        sostenuto_pedal_down_[channel].store(down, std::memory_order_release);
+        engine_.set_sostenuto_pedal(channel, down);
+        bool any = false;
+        for (const auto& pedal : sostenuto_pedal_down_)
+            any = any || pedal.load(std::memory_order_acquire);
+        sostenuto_pedal_active_.store(any, std::memory_order_release);
+    } else {
+        return;
+    }
+    update_key_states_from_engine();
 }
 
 void Plugin::handle_engine_note_on(int key, int velocity, int channel, int note_id) noexcept {
@@ -436,7 +461,7 @@ void Plugin::handle_engine_note_off(int key, int channel, int note_id) noexcept 
         key_latched_[key].load(std::memory_order_acquire))
         return;
     engine_.note_off(key, channel, note_id);
-    set_key_state(key, false);
+    set_key_state(key, engine_.key_held(key));
 }
 
 void Plugin::release_latched_key(int key) noexcept {
@@ -444,7 +469,7 @@ void Plugin::release_latched_key(int key) noexcept {
         !key_latched_[key].exchange(false, std::memory_order_acq_rel))
         return;
     engine_.note_off(key, -1, -1);
-    set_key_state(key, false);
+    set_key_state(key, engine_.key_held(key));
 }
 
 void Plugin::release_latched_notes() noexcept {
@@ -468,6 +493,13 @@ void Plugin::set_key_state(int key, bool on) noexcept {
     key_flash_until_[key].store(now + flash, std::memory_order_release);
 }
 
+void Plugin::update_key_states_from_engine() noexcept {
+    for (int key = 0; key < 128; ++key) {
+        const bool latched = key_latched_[key].load(std::memory_order_acquire);
+        set_key_state(key, latched || engine_.key_held(key));
+    }
+}
+
 void Plugin::clear_key_states() noexcept {
     for (int key = 0; key < 128; ++key) {
         key_active_[key].store(false, std::memory_order_release);
@@ -478,6 +510,16 @@ void Plugin::clear_key_states() noexcept {
         std::memory_order_release);
     gui_all_notes_off_.store(false, std::memory_order_release);
     latch_release_requested_.store(false, std::memory_order_release);
+    clear_pedal_states();
+}
+
+void Plugin::clear_pedal_states() noexcept {
+    for (std::size_t channel = 0; channel < sustain_pedal_down_.size(); ++channel) {
+        sustain_pedal_down_[channel].store(false, std::memory_order_release);
+        sostenuto_pedal_down_[channel].store(false, std::memory_order_release);
+    }
+    sustain_pedal_active_.store(false, std::memory_order_release);
+    sostenuto_pedal_active_.store(false, std::memory_order_release);
 }
 
 void Plugin::handle_all_notes_off() noexcept {
@@ -862,6 +904,7 @@ void Plugin::update_engine_instrument() noexcept {
     if (engine_instrument_ != current) {
         engine_.set_instrument(current);
         engine_instrument_ = current;
+        clear_pedal_states();
     }
     if (engine_sample_rate_ != sample_rate_) {
         engine_.set_sample_rate(sample_rate_);
@@ -970,6 +1013,14 @@ void Plugin::set_latch_enabled(bool enabled) noexcept {
     if (!enabled)
         latch_release_requested_.store(true, std::memory_order_release);
     notify_editor();
+}
+
+bool Plugin::sustain_pedal_active() const noexcept {
+    return sustain_pedal_active_.load(std::memory_order_acquire);
+}
+
+bool Plugin::sostenuto_pedal_active() const noexcept {
+    return sostenuto_pedal_active_.load(std::memory_order_acquire);
 }
 
 void Plugin::gui_note_on(int key, int velocity) noexcept {

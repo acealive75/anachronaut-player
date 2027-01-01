@@ -67,6 +67,8 @@ void SamplerEngine::set_panorama(double panorama) noexcept {
 void SamplerEngine::reset() noexcept {
     for (auto& voice : voices_)
         voice = Voice{};
+    sustain_pedals_.fill(false);
+    sostenuto_pedals_.fill(false);
     round_robin_next_.fill(1);
     next_serial_ = 1;
 }
@@ -163,13 +165,69 @@ void SamplerEngine::note_off(int key, int channel, int note_id) noexcept {
             continue;
         if (note_id >= 0 && voice.note_id >= 0 && voice.note_id != note_id)
             continue;
-        release_voice(voice);
+        voice.note_released = true;
+        if (voice.channel >= 0 && voice.channel < static_cast<int>(sustain_pedals_.size()) &&
+            sustain_pedals_[voice.channel])
+            voice.sustain_held = true;
+        if (!voice.sustain_held && !voice.sostenuto_held)
+            release_voice(voice);
+    }
+}
+
+void SamplerEngine::set_sustain_pedal(int channel, bool down) noexcept {
+    if (channel < 0 || channel >= static_cast<int>(sustain_pedals_.size()) ||
+        sustain_pedals_[channel] == down)
+        return;
+    sustain_pedals_[channel] = down;
+    if (down)
+        return;
+    for (auto& voice : voices_) {
+        if (!voice.active || voice.channel != channel || !voice.sustain_held)
+            continue;
+        voice.sustain_held = false;
+        if (voice.note_released && !voice.sostenuto_held)
+            release_voice(voice);
+    }
+}
+
+void SamplerEngine::set_sostenuto_pedal(int channel, bool down) noexcept {
+    if (channel < 0 || channel >= static_cast<int>(sostenuto_pedals_.size()) ||
+        sostenuto_pedals_[channel] == down)
+        return;
+    sostenuto_pedals_[channel] = down;
+    for (auto& voice : voices_) {
+        if (!voice.active || voice.channel != channel)
+            continue;
+        if (down) {
+            if (!voice.note_released && voice.envelope_stage != EnvelopeStage::release)
+                voice.sostenuto_held = true;
+        } else if (voice.sostenuto_held) {
+            voice.sostenuto_held = false;
+            if (voice.note_released && !voice.sustain_held)
+                release_voice(voice);
+        }
     }
 }
 
 void SamplerEngine::all_notes_off() noexcept {
-    for (auto& voice : voices_)
+    for (auto& voice : voices_) {
+        voice.note_released = true;
+        voice.sustain_held = false;
+        voice.sostenuto_held = false;
         release_voice(voice, true);
+    }
+}
+
+bool SamplerEngine::key_held(int key) const noexcept {
+    if (key < 0 || key > 127)
+        return false;
+    for (const auto& voice : voices_) {
+        if (voice.active && voice.key == key &&
+            voice.envelope_stage != EnvelopeStage::release &&
+            (!voice.note_released || voice.sustain_held || voice.sostenuto_held))
+            return true;
+    }
+    return false;
 }
 
 double SamplerEngine::envelope_gain(const Voice& voice) const noexcept {

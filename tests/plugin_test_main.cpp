@@ -671,6 +671,147 @@ void test_latch() {
     interface->deactivate(interface);
 }
 
+void test_pedals() {
+    const auto directory = std::filesystem::temp_directory_path() / "anachronaut-plugin-test-data";
+    std::filesystem::create_directories(directory);
+    const auto wav = directory / "pedals.wav";
+    const auto sfz = directory / "pedals.sfz";
+    write_test_wav(wav, std::vector<float>(64, 0.5f));
+    std::ofstream stream(sfz);
+    stream << "<region> key=60 sample=" << wav.filename().string() << " loop_mode=loop_continuous\n";
+    stream << "<region> key=61 sample=" << wav.filename().string() << " loop_mode=loop_continuous\n";
+    stream.close();
+
+    HostContext context;
+    clap_host host = make_host(context);
+    Plugin plugin(&host);
+    require(plugin.init(), "pedal plugin init");
+    const clap_plugin* interface = plugin.plugin_interface();
+    require(interface->activate(interface, 1000.0, 1, 64), "pedal activate");
+    require(plugin.load_sfz_file(sfz.string()), "pedal instrument load");
+    require(interface->start_processing(interface), "pedal start processing");
+
+    AudioFixture audio;
+    OutputEvents output;
+    auto output_interface = output.interface();
+    audio.process.out_events = &output_interface;
+    InputEvents input;
+    auto input_interface = input.interface();
+    audio.process.in_events = &input_interface;
+    clap_event_note note{};
+    note.header.size = sizeof(note);
+    note.header.space_id = CLAP_CORE_EVENT_SPACE_ID;
+    note.header.time = 0;
+    note.port_index = 0;
+    clap_event_midi midi{};
+    midi.header.size = sizeof(midi);
+    midi.header.space_id = CLAP_CORE_EVENT_SPACE_ID;
+    midi.header.type = CLAP_EVENT_MIDI;
+    midi.header.time = 0;
+    midi.port_index = 0;
+    std::int64_t steady_time = 0;
+
+    auto process_event = [&](const clap_event_header* event) {
+        input.events.clear();
+        if (event != nullptr)
+            input.events.push_back(event);
+        audio.process.steady_time = steady_time;
+        steady_time += AudioFixture::frames;
+        require(interface->process(interface, &audio.process) == CLAP_PROCESS_CONTINUE,
+            "pedal event processing");
+    };
+    auto note_event = [&](bool on, int key, int channel) {
+        note.header.type = on ? CLAP_EVENT_NOTE_ON : CLAP_EVENT_NOTE_OFF;
+        note.note_id = key;
+        note.channel = channel;
+        note.key = key;
+        note.velocity = on ? 1.0 : 0.0;
+        process_event(&note.header);
+    };
+    auto pedal_event = [&](int controller, int value, int channel) {
+        midi.data[0] = static_cast<std::uint8_t>(0xb0 | channel);
+        midi.data[1] = static_cast<std::uint8_t>(controller);
+        midi.data[2] = static_cast<std::uint8_t>(value);
+        process_event(&midi.header);
+    };
+
+    require(!plugin.sustain_pedal_active() && !plugin.sostenuto_pedal_active(),
+        "pedal indicators default to off");
+    pedal_event(64, 63, 0);
+    require(!plugin.sustain_pedal_active(), "sustain values below 64 are off");
+    pedal_event(64, 64, 0);
+    require(plugin.sustain_pedal_active(), "sustain value 64 is on");
+    note_event(true, 60, 0);
+    require(audio.left[0] != 0.0f && plugin.keyboard_level(60) > 0.99,
+        "note starts before sustain note off");
+    note_event(false, 60, 0);
+    require(audio.left[0] != 0.0f && plugin.keyboard_level(60) > 0.99,
+        "sustain holds a released note and its keyboard light");
+    pedal_event(64, 0, 0);
+    require(audio.left[0] == 0.0f && !plugin.sustain_pedal_active() &&
+            plugin.keyboard_level(60) > 0.0 && plugin.keyboard_level(60) < 1.0,
+        "sustain release frees the note and starts keyboard decay");
+
+    pedal_event(64, 127, 0);
+    note_event(true, 60, 1);
+    note_event(false, 60, 1);
+    require(audio.left[0] == 0.0f && plugin.sustain_pedal_active(),
+        "sustain on channel zero does not hold channel one");
+    note_event(true, 60, 0);
+    note_event(false, 60, 0);
+    require(audio.left[0] != 0.0f, "sustain holds a note on its own channel");
+    pedal_event(64, 0, 1);
+    require(audio.left[0] != 0.0f && plugin.sustain_pedal_active(),
+        "releasing another channel leaves sustain active");
+    pedal_event(64, 0, 0);
+    require(audio.left[0] == 0.0f && !plugin.sustain_pedal_active(),
+        "releasing the owning channel frees sustain");
+
+    note_event(true, 60, 0);
+    pedal_event(66, 127, 0);
+    require(plugin.sostenuto_pedal_active(), "sostenuto indicator turns on");
+    note_event(false, 60, 0);
+    require(audio.left[0] != 0.0f && plugin.keyboard_level(60) > 0.99,
+        "sostenuto captures a note held when the pedal goes down");
+    note_event(true, 61, 0);
+    pedal_event(66, 127, 0);
+    note_event(false, 61, 0);
+    require(plugin.keyboard_level(60) > 0.99 &&
+            plugin.keyboard_level(61) > 0.0 && plugin.keyboard_level(61) < 1.0,
+        "sostenuto does not capture later notes or recapture on repeated CC");
+    pedal_event(66, 0, 0);
+    require(audio.left[0] == 0.0f && !plugin.sostenuto_pedal_active(),
+        "sostenuto release frees its captured note");
+
+    note_event(true, 60, 0);
+    pedal_event(66, 127, 0);
+    pedal_event(64, 127, 0);
+    note_event(false, 60, 0);
+    pedal_event(66, 0, 0);
+    require(audio.left[0] != 0.0f && plugin.sustain_pedal_active() &&
+            !plugin.sostenuto_pedal_active() && plugin.keyboard_level(60) > 0.99,
+        "sustain keeps a note after sostenuto is released");
+    pedal_event(64, 0, 0);
+    require(audio.left[0] == 0.0f && !plugin.sustain_pedal_active(),
+        "the last released pedal frees the shared note");
+
+    pedal_event(64, 127, 0);
+    note_event(true, 60, 0);
+    note_event(false, 60, 0);
+    require(audio.left[0] != 0.0f, "note is held before all notes off");
+    pedal_event(123, 0, 0);
+    require(audio.left[0] == 0.0f && plugin.sustain_pedal_active(),
+        "all notes off overrides sounding holds but keeps the physical pedal indicator");
+    pedal_event(64, 0, 0);
+    pedal_event(66, 127, 0);
+    require(plugin.sostenuto_pedal_active(), "sostenuto is active before stop");
+    interface->stop_processing(interface);
+    require(!plugin.sustain_pedal_active() && !plugin.sostenuto_pedal_active() &&
+            plugin.keyboard_level(60) == 0.0,
+        "stop clears pedal indicators and keyboard state");
+    interface->deactivate(interface);
+}
+
 void test_legacy_state() {
     const auto directory = std::filesystem::temp_directory_path() / "anachronaut-plugin-test-data";
     const auto first_sfz = make_instrument(directory, "first", 0.5f);
@@ -785,6 +926,7 @@ int main() {
     test_output_volume();
     test_keyboard_and_meter_decay();
     test_latch();
+    test_pedals();
     test_legacy_state();
     test_pending_load_and_parameter_retry();
     std::cout << "All Anachronaut plug-in tests passed\n";

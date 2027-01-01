@@ -43,6 +43,12 @@ constexpr double settings_frame_top = 162.0;
 constexpr double settings_frame_bottom = 428.0;
 constexpr double keyboard_frame_top = 452.0;
 constexpr double keyboard_frame_bottom = 607.0;
+constexpr double pedal_row_top = 476.0;
+constexpr double pedal_row_bottom = 490.0;
+constexpr double sustain_indicator_left = 584.0;
+constexpr double sustain_indicator_right = 688.0;
+constexpr double sostenuto_indicator_left = 696.0;
+constexpr double sostenuto_indicator_right = 808.0;
 constexpr double keyboard_x = 32.0;
 constexpr double keyboard_y = 500.0;
 constexpr double keyboard_width = 776.0;
@@ -500,6 +506,25 @@ private:
             enabled ? RGB(255, 220, 170) : RGB(180, 180, 190), true, DT_CENTER);
     }
 
+    void draw_pedal_indicator(HDC dc, const Layout& layout, double left, double right,
+                              const char* label, bool active) noexcept {
+        RECT lamp = layout.rect(left, pedal_row_top + 3.0, left + 8.0, pedal_row_bottom - 3.0);
+        HBRUSH brush = CreateSolidBrush(active ? RGB(255, 183, 77) : RGB(38, 38, 44));
+        FillRect(dc, &lamp, brush);
+        DeleteObject(brush);
+        frame_rect(dc, lamp, active ? RGB(255, 220, 170) : RGB(70, 70, 78), layout.length(1));
+        draw_text(dc, layout, label,
+            layout.rect(left + 12.0, pedal_row_top, right, pedal_row_bottom), 10,
+            active ? RGB(255, 220, 170) : RGB(135, 135, 145), true, DT_LEFT);
+    }
+
+    void draw_pedal_indicators(HDC dc, const Layout& layout) noexcept {
+        draw_pedal_indicator(dc, layout, sustain_indicator_left, sustain_indicator_right,
+            "SUSTAIN", delegate_.sustain_pedal_active());
+        draw_pedal_indicator(dc, layout, sostenuto_indicator_left, sostenuto_indicator_right,
+            "SOSTENUTO", delegate_.sostenuto_pedal_active());
+    }
+
     void paint() noexcept {
         PAINTSTRUCT paint_struct{};
         HDC window_dc = BeginPaint(hwnd_, &paint_struct);
@@ -522,9 +547,9 @@ private:
         draw_panel_frame(dc, layout, header_frame_top, header_frame_bottom);
 
         draw_text(dc, layout, "ANACHRONAUT", layout.rect(500, 14, 808, 52),
-                  30, RGB(170, 170, 178), true, DT_RIGHT);
+                  30, RGB(255, 183, 77), true, DT_RIGHT);
         draw_text(dc, layout, "SFZ Player", layout.rect(608, 54, 808, 82),
-                  16, RGB(255, 183, 77), true, DT_RIGHT);
+                  16, RGB(170, 170, 178), true, DT_RIGHT);
         draw_latch_button(dc, layout);
 
         RECT load_rect = layout.rect(32, 14, 280, 66);
@@ -551,7 +576,8 @@ private:
         draw_text(dc, layout, "Regler: Ziehen · Doppelklick: Standard · Mausrad: ±10 · Shift: ±1",
                   layout.rect(32, 460, 808, 474), 10, RGB(135, 135, 145), false, DT_LEFT);
         draw_text(dc, layout, "Klaviatur: Klicken oder Glissando · MIDI-Eingang wird angezeigt",
-                  layout.rect(32, 476, 808, 490), 10, RGB(135, 135, 145), false, DT_LEFT);
+                  layout.rect(32, 476, 560, 490), 10, RGB(135, 135, 145), false, DT_LEFT);
+        draw_pedal_indicators(dc, layout);
         draw_keyboard(dc, layout);
 
         BitBlt(window_dc, 0, 0, width, height, dc, 0, 0, SRCCOPY);
@@ -579,7 +605,7 @@ private:
             DeleteObject(brush);
             frame_rect(dc, rect, active || hovered ? RGB(255, 183, 77) : RGB(70, 70, 78),
                 layout.length(active ? 2 : 1));
-            draw_wide_text(dc, layout, labels[button], rect, 20,
+            draw_wide_text(dc, layout, labels[button], rect, 14,
                 active ? RGB(255, 220, 170) : RGB(180, 180, 190), true, DT_CENTER);
         }
         if (selected >= 0 && selected < 3) {
