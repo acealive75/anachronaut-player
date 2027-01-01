@@ -58,7 +58,7 @@ target_link_libraries(anachronaut PRIVATE anachronaut_lib)
 set_target_properties(anachronaut PROPERTIES
     PREFIX ""
     SUFFIX ".clap"
-    OUTPUT_NAME "anachronaut"
+    OUTPUT_NAME "Anachronaut"
 )
 
 if(MSVC)
