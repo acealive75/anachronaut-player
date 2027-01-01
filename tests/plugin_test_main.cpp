@@ -721,10 +721,10 @@ void test_pedals() {
             "pedal event processing");
     };
     auto note_event = [&](bool on, int key, int channel) {
-        note.header.type = on ? CLAP_EVENT_NOTE_ON : CLAP_EVENT_NOTE_OFF;
-        note.note_id = key;
-        note.channel = channel;
-        note.key = key;
+        note.header.type = static_cast<std::uint16_t>(on ? CLAP_EVENT_NOTE_ON : CLAP_EVENT_NOTE_OFF);
+        note.note_id = static_cast<std::int16_t>(key);
+        note.channel = static_cast<std::int16_t>(channel);
+        note.key = static_cast<std::int16_t>(key);
         note.velocity = on ? 1.0 : 0.0;
         process_event(&note.header);
     };
