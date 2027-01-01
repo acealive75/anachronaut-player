@@ -22,15 +22,19 @@ constexpr wchar_t window_class_name[] = L"AnachronautPlayerWindow";
 constexpr UINT_PTR refresh_timer_id = 1;
 constexpr double track_x = 190.0;
 constexpr double track_width = 430.0;
-constexpr double row_y[4] = {160.0, 216.0, 328.0, 384.0};
+constexpr double row_y[4] = {174.0, 224.0, 324.0, 374.0};
 constexpr double track_height = 42.0;
 constexpr double standard_fader_height = 30.0;
 constexpr double loop_x = track_x;
-constexpr double loop_y = 272.0;
+constexpr double loop_y = 274.0;
 constexpr double loop_width = track_width;
 constexpr double loop_height = standard_fader_height;
 constexpr double loop_gap = 6.0;
 constexpr double loop_button_width = (loop_width - 2.0 * loop_gap) / 3.0;
+constexpr double settings_frame_left = 24.0;
+constexpr double settings_frame_top = 162.0;
+constexpr double settings_frame_right = 816.0;
+constexpr double settings_frame_bottom = 428.0;
 constexpr double keyboard_x = 32.0;
 constexpr double keyboard_y = 500.0;
 constexpr double keyboard_width = 776.0;
@@ -332,7 +336,7 @@ private:
         const Layout layout(client);
         const POINT point = layout.point(client_point);
         for (int row = 0; row < 4; ++row) {
-            const double padding = 6.0;
+            const double padding = 3.0;
             const double bottom = row == 3
                 ? row_y[row] + 4.0 + track_height - 16.0
                 : row_y[row] + track_height + padding;
@@ -348,7 +352,7 @@ private:
         GetClientRect(hwnd_, &client);
         const Layout layout(client);
         const POINT point = layout.point(client_point);
-        return point.x >= 32 && point.x <= 280 && point.y >= 70 && point.y <= 122;
+        return point.x >= 32 && point.x <= 280 && point.y >= 14 && point.y <= 66;
     }
 
     int hit_loop_button(POINT client_point) const noexcept {
@@ -480,23 +484,27 @@ private:
         FillRect(dc, &client, background);
         DeleteObject(background);
 
-        draw_text(dc, layout, "ANACHRONAUT", layout.rect(32, 14, 280, 52),
-                  30, RGB(170, 170, 178), true, DT_LEFT);
-        draw_text(dc, layout, "SFZ Player", layout.rect(284, 14, 520, 52),
-                  16, RGB(255, 183, 77), true, DT_LEFT);
+        draw_text(dc, layout, "ANACHRONAUT", layout.rect(500, 14, 808, 52),
+                  30, RGB(170, 170, 178), true, DT_RIGHT);
+        draw_text(dc, layout, "SFZ Player", layout.rect(608, 54, 808, 82),
+                  16, RGB(255, 183, 77), true, DT_RIGHT);
 
-        RECT load_rect = layout.rect(32, 70, 280, 122);
+        RECT load_rect = layout.rect(32, 14, 280, 66);
         HBRUSH load_brush = CreateSolidBrush(hover_load_ ? RGB(184, 115, 36) : RGB(72, 48, 25));
         FillRect(dc, &load_rect, load_brush);
         DeleteObject(load_brush);
         frame_rect(dc, load_rect, RGB(255, 183, 77), layout.length(2));
-        draw_text(dc, layout, "SFZ LADEN …", layout.rect(46, 70, 266, 122),
+        draw_text(dc, layout, "SFZ LADEN …", layout.rect(46, 14, 266, 66),
                   20, RGB(255, 220, 170), true, DT_CENTER);
 
-        draw_text(dc, layout, delegate_.loaded_name(), layout.rect(310, 68, 808, 100),
+        draw_text(dc, layout, delegate_.loaded_name(), layout.rect(32, 74, 520, 102),
                   20, RGB(230, 230, 234), true, DT_LEFT);
-        draw_text(dc, layout, delegate_.status_text(), layout.rect(310, 100, 808, 130),
+        draw_text(dc, layout, delegate_.status_text(), layout.rect(32, 104, 520, 130),
                   14, RGB(150, 150, 160), false, DT_LEFT);
+
+        RECT settings_frame = layout.rect(settings_frame_left, settings_frame_top,
+            settings_frame_right, settings_frame_bottom);
+        frame_rect(dc, settings_frame, RGB(70, 70, 78), layout.length(1));
 
         draw_row(dc, layout, 0, L"Attack +", L"ms");
         draw_row(dc, layout, 1, L"Release +", L"ms");
