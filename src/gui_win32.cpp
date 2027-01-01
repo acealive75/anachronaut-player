@@ -31,10 +31,14 @@ constexpr double loop_width = track_width;
 constexpr double loop_height = standard_fader_height;
 constexpr double loop_gap = 6.0;
 constexpr double loop_button_width = (loop_width - 2.0 * loop_gap) / 3.0;
-constexpr double settings_frame_left = 24.0;
+constexpr double panel_frame_left = 24.0;
+constexpr double panel_frame_right = 816.0;
+constexpr double header_frame_top = 6.0;
+constexpr double header_frame_bottom = 138.0;
 constexpr double settings_frame_top = 162.0;
-constexpr double settings_frame_right = 816.0;
 constexpr double settings_frame_bottom = 428.0;
+constexpr double keyboard_frame_top = 452.0;
+constexpr double keyboard_frame_bottom = 607.0;
 constexpr double keyboard_x = 32.0;
 constexpr double keyboard_y = 500.0;
 constexpr double keyboard_width = 776.0;
@@ -465,6 +469,11 @@ private:
         }
     }
 
+    void draw_panel_frame(HDC dc, const Layout& layout, double top, double bottom) noexcept {
+        RECT frame = layout.rect(panel_frame_left, top, panel_frame_right, bottom);
+        frame_rect(dc, frame, RGB(70, 70, 78), layout.length(1));
+    }
+
     void paint() noexcept {
         PAINTSTRUCT paint_struct{};
         HDC window_dc = BeginPaint(hwnd_, &paint_struct);
@@ -484,6 +493,8 @@ private:
         FillRect(dc, &client, background);
         DeleteObject(background);
 
+        draw_panel_frame(dc, layout, header_frame_top, header_frame_bottom);
+
         draw_text(dc, layout, "ANACHRONAUT", layout.rect(500, 14, 808, 52),
                   30, RGB(170, 170, 178), true, DT_RIGHT);
         draw_text(dc, layout, "SFZ Player", layout.rect(608, 54, 808, 82),
@@ -502,15 +513,14 @@ private:
         draw_text(dc, layout, delegate_.status_text(), layout.rect(32, 104, 520, 130),
                   14, RGB(150, 150, 160), false, DT_LEFT);
 
-        RECT settings_frame = layout.rect(settings_frame_left, settings_frame_top,
-            settings_frame_right, settings_frame_bottom);
-        frame_rect(dc, settings_frame, RGB(70, 70, 78), layout.length(1));
+        draw_panel_frame(dc, layout, settings_frame_top, settings_frame_bottom);
 
         draw_row(dc, layout, 0, L"Attack +", L"ms");
         draw_row(dc, layout, 1, L"Release +", L"ms");
         draw_loop_control(dc, layout);
         draw_row(dc, layout, 2, L"Panorama", L"%");
         draw_row(dc, layout, 3, L"Volume", L"dB");
+        draw_panel_frame(dc, layout, keyboard_frame_top, keyboard_frame_bottom);
         draw_text(dc, layout, "Regler: Ziehen · Doppelklick: Standard · Mausrad: ±10 · Shift: ±1",
                   layout.rect(32, 460, 808, 474), 10, RGB(135, 135, 145), false, DT_LEFT);
         draw_text(dc, layout, "Klaviatur: Klicken oder Glissando · MIDI-Eingang wird angezeigt",
