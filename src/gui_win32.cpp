@@ -22,14 +22,24 @@ constexpr wchar_t window_class_name[] = L"AnachronautPlayerWindow";
 constexpr UINT_PTR refresh_timer_id = 1;
 constexpr double track_x = 300.0;
 constexpr double track_width = 440.0;
-constexpr double row_y[4] = {214.0, 334.0, 526.0, 626.0};
-constexpr double track_height = 54.0;
+constexpr double row_y[4] = {150.0, 214.0, 342.0, 406.0};
+constexpr double track_height = 42.0;
 constexpr double loop_x = track_x;
-constexpr double loop_y = 436.0;
+constexpr double loop_y = 278.0;
 constexpr double loop_width = track_width;
-constexpr double loop_height = 60.0;
-constexpr double loop_gap = 8.0;
+constexpr double loop_height = 44.0;
+constexpr double loop_gap = 6.0;
 constexpr double loop_button_width = (loop_width - 2.0 * loop_gap) / 3.0;
+constexpr double keyboard_x = 32.0;
+constexpr double keyboard_y = 500.0;
+constexpr double keyboard_width = 896.0;
+constexpr double keyboard_height = 96.0;
+constexpr double keyboard_black_width_ratio = 0.6;
+constexpr double keyboard_black_height_ratio = 0.63;
+constexpr int keyboard_first_key = 21;
+constexpr int keyboard_last_key = 108;
+constexpr int keyboard_white_keys = 52;
+constexpr int meter_segments = 24;
 
 HINSTANCE module_handle = nullptr;
 std::mutex module_mutex;
@@ -107,6 +117,30 @@ struct Layout {
         };
     }
 };
+
+bool is_black_key(int key) noexcept {
+    const int pitch = key % 12;
+    return pitch == 1 || pitch == 3 || pitch == 6 || pitch == 8 || pitch == 10;
+}
+
+int white_key_index(int key) noexcept {
+    int index = 0;
+    for (int note = keyboard_first_key; note < key && note <= keyboard_last_key; ++note) {
+        if (!is_black_key(note))
+            ++index;
+    }
+    return index;
+}
+
+COLORREF mix_color(COLORREF from, COLORREF to, double amount) noexcept {
+    amount = std::clamp(amount, 0.0, 1.0);
+    const auto channel = [amount](int a, int b) {
+        return static_cast<BYTE>(std::lround(a + (b - a) * amount));
+    };
+    return RGB(channel(GetRValue(from), GetRValue(to)),
+        channel(GetGValue(from), GetGValue(to)),
+        channel(GetBValue(from), GetBValue(to)));
+}
 
 class Win32Editor final : public Editor {
 public:
@@ -232,10 +266,18 @@ private:
     }
 
     void cancel_drag() noexcept {
-        if (drag_row_ < 0)
+        if (drag_row_ >= 0) {
+            delegate_.end_parameter_gesture(row_param(drag_row_));
+            drag_row_ = -1;
+        }
+        release_keyboard_note();
+    }
+
+    void release_keyboard_note() noexcept {
+        if (keyboard_mouse_key_ < 0)
             return;
-        delegate_.end_parameter_gesture(row_param(drag_row_));
-        drag_row_ = -1;
+        delegate_.gui_note_off(keyboard_mouse_key_);
+        keyboard_mouse_key_ = -1;
     }
 
     void destroy_window() noexcept {
@@ -289,10 +331,12 @@ private:
         const Layout layout(client);
         const POINT point = layout.point(client_point);
         for (int row = 0; row < 4; ++row) {
-            const double padding = row == 3 ? 12.0 : 20.0;
+            const double padding = row == 3 ? 8.0 : 10.0;
+            const double bottom = row == 3
+                ? row_y[row] + 4.0 + track_height - 16.0
+                : row_y[row] + track_height + padding;
             if (point.x >= track_x - 24 && point.x <= track_x + track_width + 24 &&
-                point.y >= row_y[row] - padding &&
-                point.y <= row_y[row] + track_height + padding)
+                point.y >= row_y[row] - padding && point.y <= bottom)
                 return row;
         }
         return -1;
@@ -303,7 +347,7 @@ private:
         GetClientRect(hwnd_, &client);
         const Layout layout(client);
         const POINT point = layout.point(client_point);
-        return point.x >= 32 && point.x <= 280 && point.y >= 92 && point.y <= 150;
+        return point.x >= 32 && point.x <= 280 && point.y >= 70 && point.y <= 122;
     }
 
     int hit_loop_button(POINT client_point) const noexcept {
@@ -319,6 +363,63 @@ private:
                 return button;
         }
         return -1;
+    }
+
+    int hit_keyboard(POINT client_point) const noexcept {
+        RECT client{};
+        GetClientRect(hwnd_, &client);
+        const Layout layout(client);
+        const POINT point = layout.point(client_point);
+        if (point.x < keyboard_x || point.x > keyboard_x + keyboard_width ||
+            point.y < keyboard_y || point.y > keyboard_y + keyboard_height)
+            return -1;
+        const double white_width = keyboard_width / keyboard_white_keys;
+        const double black_width = white_width * keyboard_black_width_ratio;
+        const double black_height = keyboard_height * keyboard_black_height_ratio;
+        if (point.y <= keyboard_y + black_height) {
+            for (int key = keyboard_first_key; key <= keyboard_last_key; ++key) {
+                if (!is_black_key(key))
+                    continue;
+                const double boundary = keyboard_x + white_key_index(key) * white_width;
+                if (point.x >= boundary - black_width * 0.5 &&
+                    point.x <= boundary + black_width * 0.5)
+                    return key;
+            }
+        }
+        const int white = static_cast<int>(std::floor((point.x - keyboard_x) / white_width));
+        if (white < 0 || white >= keyboard_white_keys)
+            return -1;
+        int index = 0;
+        for (int key = keyboard_first_key; key <= keyboard_last_key; ++key) {
+            if (is_black_key(key))
+                continue;
+            if (index == white)
+                return key;
+            ++index;
+        }
+        return -1;
+    }
+
+    int keyboard_velocity(POINT client_point, int key) const noexcept {
+        RECT client{};
+        GetClientRect(hwnd_, &client);
+        const Layout layout(client);
+        const POINT point = layout.point(client_point);
+        const double height = keyboard_height *
+            (is_black_key(key) ? keyboard_black_height_ratio : 1.0);
+        const double fraction = std::clamp((point.y - keyboard_y) / height, 0.0, 1.0);
+        return std::clamp(1 + static_cast<int>(std::floor(126.0 * fraction)), 1, 127);
+    }
+
+    void update_keyboard_drag(POINT client_point) noexcept {
+        const int key = hit_keyboard(client_point);
+        if (key < 0 || key == keyboard_mouse_key_)
+            return;
+        if (keyboard_mouse_key_ >= 0)
+            delegate_.gui_note_off(keyboard_mouse_key_);
+        keyboard_mouse_key_ = key;
+        delegate_.gui_note_on(key, keyboard_velocity(client_point, key));
+        refresh();
     }
 
     void set_loop_mode(int mode) noexcept {
@@ -378,29 +479,34 @@ private:
         FillRect(dc, &client, background);
         DeleteObject(background);
 
-        draw_text(dc, layout, "ANACHRONAUT PLAYER", layout.rect(32, 22, 700, 70),
-                  32, RGB(170, 170, 178), true, DT_LEFT);
+        draw_text(dc, layout, "ANACHRONAUT", layout.rect(32, 14, 292, 52),
+                  28, RGB(170, 170, 178), true, DT_LEFT);
+        draw_text(dc, layout, "SFZ Player", layout.rect(296, 14, 520, 52),
+                  14, RGB(255, 183, 77), true, DT_LEFT);
 
-        RECT load_rect = layout.rect(32, 92, 280, 150);
+        RECT load_rect = layout.rect(32, 70, 280, 122);
         HBRUSH load_brush = CreateSolidBrush(hover_load_ ? RGB(184, 115, 36) : RGB(72, 48, 25));
         FillRect(dc, &load_rect, load_brush);
         DeleteObject(load_brush);
         frame_rect(dc, load_rect, RGB(255, 183, 77), layout.length(2));
-        draw_text(dc, layout, "SFZ LADEN …", layout.rect(46, 92, 266, 150),
-                  22, RGB(255, 220, 170), true, DT_CENTER);
+        draw_text(dc, layout, "SFZ LADEN …", layout.rect(46, 70, 266, 122),
+                  20, RGB(255, 220, 170), true, DT_CENTER);
 
-        draw_text(dc, layout, delegate_.loaded_name(), layout.rect(310, 88, 928, 124),
-                  27, RGB(230, 230, 234), true, DT_LEFT);
-        draw_text(dc, layout, delegate_.status_text(), layout.rect(310, 124, 928, 158),
-                  16, RGB(150, 150, 160), false, DT_LEFT);
+        draw_text(dc, layout, delegate_.loaded_name(), layout.rect(310, 68, 928, 100),
+                  22, RGB(230, 230, 234), true, DT_LEFT);
+        draw_text(dc, layout, delegate_.status_text(), layout.rect(310, 100, 928, 130),
+                  14, RGB(150, 150, 160), false, DT_LEFT);
 
         draw_row(dc, layout, 0, L"Attack +", L"ms");
         draw_row(dc, layout, 1, L"Release +", L"ms");
         draw_loop_control(dc, layout);
         draw_row(dc, layout, 2, L"Panorama", L"%");
         draw_row(dc, layout, 3, L"Volume", L"dB");
-        draw_text(dc, layout, "Ziehen: ändern     Doppelklick: 0 / Mitte     Mausrad: ±10     Shift: ±1",
-                  layout.rect(32, 696, 928, 718), 13, RGB(135, 135, 145), false, DT_LEFT);
+        draw_text(dc, layout, "Regler: Ziehen · Doppelklick: Standard · Mausrad: ±10 · Shift: ±1",
+                  layout.rect(32, 460, 928, 474), 10, RGB(135, 135, 145), false, DT_LEFT);
+        draw_text(dc, layout, "Klaviatur: Klicken oder Glissando · MIDI-Eingang wird angezeigt",
+                  layout.rect(32, 476, 928, 490), 10, RGB(135, 135, 145), false, DT_LEFT);
+        draw_keyboard(dc, layout);
 
         BitBlt(window_dc, 0, 0, width, height, dc, 0, 0, SRCCOPY);
         SelectObject(dc, old_bitmap);
@@ -410,8 +516,8 @@ private:
     }
 
     void draw_loop_control(HDC dc, const Layout& layout) noexcept {
-        draw_wide_text(dc, layout, L"Loop-Modus", layout.rect(32, loop_y - 4, 270, loop_y + 64),
-                       27, RGB(225, 225, 230), true, DT_LEFT);
+        draw_wide_text(dc, layout, L"Loop-Modus", layout.rect(32, loop_y - 4, 270, loop_y + loop_height),
+                       22, RGB(225, 225, 230), true, DT_LEFT);
         const wchar_t* labels[3] = {L"Auto", L"Ein", L"Aus"};
         const wchar_t* descriptions[3] = {L"SFZ-Vorgabe", L"Immer loopen", L"Nie loopen"};
         const int selected = static_cast<int>(std::lround(
@@ -427,13 +533,13 @@ private:
             DeleteObject(brush);
             frame_rect(dc, rect, active || hovered ? RGB(255, 183, 77) : RGB(70, 70, 78),
                 layout.length(active ? 2 : 1));
-            draw_wide_text(dc, layout, labels[button], rect, 24,
+            draw_wide_text(dc, layout, labels[button], rect, 20,
                 active ? RGB(255, 220, 170) : RGB(180, 180, 190), true, DT_CENTER);
         }
         if (selected >= 0 && selected < 3) {
             draw_wide_text(dc, layout, descriptions[selected],
-                layout.rect(770, loop_y - 4, 928, loop_y + 64),
-                18, RGB(255, 183, 77), true, DT_RIGHT);
+                layout.rect(770, loop_y - 4, 928, loop_y + loop_height),
+                16, RGB(255, 183, 77), true, DT_RIGHT);
         }
     }
 
@@ -442,9 +548,11 @@ private:
         const ParamId id = row_param(row);
         const double value = delegate_.parameter_value(id);
         const double y = row_y[row];
-        draw_wide_text(dc, layout, label, layout.rect(32, y - 4, 270, y + 58),
-                       27, RGB(225, 225, 230), true, DT_LEFT);
-        RECT track = layout.rect(track_x, y + 4, track_x + track_width, y + 4 + track_height);
+        const bool with_meter = id == ParamId::volume_db;
+        const double fader_height = track_height - (with_meter ? 18.0 : 0.0);
+        draw_wide_text(dc, layout, label, layout.rect(32, y - 4, 270, y + track_height + 4),
+                       22, RGB(225, 225, 230), true, DT_LEFT);
+        RECT track = layout.rect(track_x, y + 4, track_x + track_width, y + 4 + fader_height);
         HBRUSH track_brush = CreateSolidBrush(RGB(38, 38, 44));
         FillRect(dc, &track, track_brush);
         DeleteObject(track_brush);
@@ -473,6 +581,14 @@ private:
             FillRect(dc, &marker, marker_brush);
             DeleteObject(marker_brush);
         }
+        if (with_meter) {
+            const double meter_top = y + 4 + track_height - 14.0;
+            const double meter_bottom = y + 4 + track_height;
+            draw_output_meter(dc, layout, meter_top, meter_bottom, delegate_.output_level());
+            draw_wide_text(dc, layout, L"OUT",
+                layout.rect(track_x + track_width + 2, meter_top, 768, meter_bottom),
+                8, RGB(255, 183, 77), true, DT_CENTER);
+        }
         wchar_t value_text[64]{};
         if (id == ParamId::volume_db) {
             std::swprintf(value_text, 64, L"%.1f dB", value);
@@ -486,8 +602,84 @@ private:
         } else {
             std::swprintf(value_text, 64, L"%.0f %ls", value, unit);
         }
-        draw_wide_text(dc, layout, value_text, layout.rect(770, y - 4, 928, y + 58),
-                       id == ParamId::panorama ? 21 : 25, RGB(255, 183, 77), true, DT_RIGHT);
+        draw_wide_text(dc, layout, value_text, layout.rect(770, y - 4, 928, y + track_height + 4),
+                       id == ParamId::panorama ? 20 : 22, RGB(255, 183, 77), true, DT_RIGHT);
+    }
+
+    void draw_output_meter(HDC dc, const Layout& layout, double top, double bottom,
+                           double level) noexcept {
+        RECT outer = layout.rect(track_x, top, track_x + track_width, bottom);
+        HBRUSH background = CreateSolidBrush(RGB(20, 20, 24));
+        FillRect(dc, &outer, background);
+        DeleteObject(background);
+        const double db = level > 0.0 ? 20.0 * std::log10(level) : -60.0;
+        const double fraction = std::clamp((db + 60.0) / 72.0, 0.0, 1.0);
+        const int active = std::clamp(static_cast<int>(std::ceil(fraction * meter_segments)),
+            0, meter_segments);
+        const double gap = 2.0;
+        const double segment_width = (track_width - gap * (meter_segments - 1)) / meter_segments;
+        for (int segment = 0; segment < meter_segments; ++segment) {
+            const double position = static_cast<double>(segment) / (meter_segments - 1);
+            const COLORREF active_color = position < 0.70 ? RGB(184, 115, 36) :
+                position < 0.83 ? RGB(255, 183, 77) : RGB(224, 80, 60);
+            HBRUSH brush = CreateSolidBrush(segment < active ? active_color : RGB(30, 30, 34));
+            const double left = track_x + segment * (segment_width + gap);
+            RECT rect = layout.rect(left, top, left + segment_width, bottom);
+            if (rect.right > rect.left && rect.bottom > rect.top)
+                FillRect(dc, &rect, brush);
+            DeleteObject(brush);
+        }
+        frame_rect(dc, outer, RGB(70, 70, 78), layout.length(1));
+    }
+
+    void draw_keyboard(HDC dc, const Layout& layout) noexcept {
+        RECT outer = layout.rect(keyboard_x - 3, keyboard_y - 3,
+            keyboard_x + keyboard_width + 3, keyboard_y + keyboard_height + 3);
+        HBRUSH outer_brush = CreateSolidBrush(RGB(12, 12, 14));
+        FillRect(dc, &outer, outer_brush);
+        DeleteObject(outer_brush);
+        frame_rect(dc, outer, RGB(70, 70, 78), layout.length(1));
+
+        const double white_width = keyboard_width / keyboard_white_keys;
+        const double black_width = white_width * keyboard_black_width_ratio;
+        const double black_height = keyboard_height * keyboard_black_height_ratio;
+        int white = 0;
+        for (int key = keyboard_first_key; key <= keyboard_last_key; ++key) {
+            if (is_black_key(key))
+                continue;
+            const double level = delegate_.keyboard_level(key);
+            const double left = keyboard_x + white * white_width;
+            RECT rect = layout.rect(left, keyboard_y, left + white_width,
+                keyboard_y + keyboard_height);
+            HBRUSH brush = CreateSolidBrush(mix_color(RGB(215, 211, 203), RGB(255, 183, 77), level));
+            FillRect(dc, &rect, brush);
+            DeleteObject(brush);
+            frame_rect(dc, rect, RGB(80, 75, 70), layout.length(1));
+            if (hover_key_ == key)
+                frame_rect(dc, rect, RGB(255, 183, 77), layout.length(2));
+            if (key % 12 == 0) {
+                wchar_t label[16]{};
+                std::swprintf(label, 16, L"C%d", key / 12 - 1);
+                draw_wide_text(dc, layout, label,
+                    layout.rect(left + 1, keyboard_y + keyboard_height - 16,
+                        left + white_width - 1, keyboard_y + keyboard_height - 2),
+                    9, mix_color(RGB(90, 85, 80), RGB(60, 30, 5), level), true, DT_CENTER);
+            }
+            ++white;
+        }
+        for (int key = keyboard_first_key; key <= keyboard_last_key; ++key) {
+            if (!is_black_key(key))
+                continue;
+            const double level = delegate_.keyboard_level(key);
+            const double boundary = keyboard_x + white_key_index(key) * white_width;
+            RECT rect = layout.rect(boundary - black_width * 0.5, keyboard_y,
+                boundary + black_width * 0.5, keyboard_y + black_height);
+            HBRUSH brush = CreateSolidBrush(mix_color(RGB(18, 18, 20), RGB(224, 80, 60), level));
+            FillRect(dc, &rect, brush);
+            DeleteObject(brush);
+            frame_rect(dc, rect, hover_key_ == key ? RGB(255, 183, 77) : RGB(0, 0, 0),
+                layout.length(hover_key_ == key ? 2 : 1));
+        }
     }
 
     void frame_rect(HDC dc, const RECT& rect, COLORREF color, int thickness) noexcept {
@@ -554,7 +746,12 @@ public:
                 return 0;
             case WM_MOUSEMOVE: {
                 const POINT point{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
-                if (self->drag_row_ >= 0 && (wparam & MK_LBUTTON) == 0) {
+                if (self->keyboard_mouse_key_ >= 0 && (wparam & MK_LBUTTON) == 0) {
+                    self->release_keyboard_note();
+                    ReleaseCapture();
+                } else if (self->keyboard_mouse_key_ >= 0) {
+                    self->update_keyboard_drag(point);
+                } else if (self->drag_row_ >= 0 && (wparam & MK_LBUTTON) == 0) {
                     self->cancel_drag();
                     ReleaseCapture();
                 } else if (self->drag_row_ >= 0) {
@@ -569,6 +766,7 @@ public:
                     self->hover_row_ = self->hit_row(point);
                     self->hover_load_ = self->hit_load_button(point);
                     self->hover_loop_ = self->hit_loop_button(point);
+                    self->hover_key_ = self->hit_keyboard(point);
                     self->refresh();
                 }
                 return 0;
@@ -577,6 +775,15 @@ public:
                 self->cancel_drag();
                 SetFocus(hwnd);
                 const POINT point{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
+                const int key = self->hit_keyboard(point);
+                if (key >= 0) {
+                    self->keyboard_mouse_key_ = key;
+                    self->delegate_.gui_note_on(key, self->keyboard_velocity(point, key));
+                    SetCapture(hwnd);
+                    self->refresh();
+                    return 0;
+                }
+                self->hover_key_ = -1;
                 if (self->hit_load_button(point)) {
                     self->open_file_dialog();
                     return 0;
@@ -597,13 +804,24 @@ public:
                 return 0;
             }
             case WM_LBUTTONUP:
-                if (self->drag_row_ >= 0) {
+                if (self->keyboard_mouse_key_ >= 0) {
+                    self->release_keyboard_note();
+                    ReleaseCapture();
+                } else if (self->drag_row_ >= 0) {
                     self->cancel_drag();
                     ReleaseCapture();
                 }
                 return 0;
             case WM_LBUTTONDBLCLK: {
                 const POINT point{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
+                const int key = self->hit_keyboard(point);
+                if (key >= 0) {
+                    self->cancel_drag();
+                    self->keyboard_mouse_key_ = key;
+                    self->delegate_.gui_note_on(key, self->keyboard_velocity(point, key));
+                    SetCapture(hwnd);
+                    return 0;
+                }
                 const int row = self->hit_row(point);
                 if (row >= 0) {
                     self->cancel_drag();
@@ -642,6 +860,7 @@ public:
                 self->hide();
                 return 0;
             case WM_DESTROY:
+                self->cancel_drag();
                 KillTimer(hwnd, refresh_timer_id);
                 self->hwnd_ = nullptr;
                 return 0;
@@ -661,6 +880,8 @@ private:
     int drag_row_ = -1;
     int hover_row_ = -1;
     int hover_loop_ = -1;
+    int hover_key_ = -1;
+    int keyboard_mouse_key_ = -1;
     bool hover_load_ = false;
     int drag_start_x_ = 0;
     double drag_start_value_ = 0.0;

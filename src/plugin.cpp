@@ -116,6 +116,18 @@ void scale_frames(T* left, T* right, std::size_t frames, double gain) noexcept {
     }
 }
 
+template <typename T>
+double peak_frames(const T* left, const T* right, std::size_t frames) noexcept {
+    double peak = 0.0;
+    for (std::size_t index = 0; index < frames; ++index) {
+        if (left != nullptr && std::isfinite(left[index]))
+            peak = std::max(peak, static_cast<double>(std::abs(left[index])));
+        if (right != nullptr && std::isfinite(right[index]))
+            peak = std::max(peak, static_cast<double>(std::abs(right[index])));
+    }
+    return peak;
+}
+
 const char* descriptor_features[] = {
     CLAP_PLUGIN_FEATURE_INSTRUMENT,
     CLAP_PLUGIN_FEATURE_SYNTHESIZER,
@@ -237,6 +249,11 @@ bool Plugin::activate(double sample_rate, std::uint32_t, std::uint32_t) noexcept
     engine_.reset();
     last_steady_time_ = -1;
     last_transport_frames_ = 0;
+    frame_position_.store(0, std::memory_order_release);
+    key_flash_frames_.store(static_cast<std::uint64_t>(
+        std::max(1L, std::lround(sample_rate_ * 0.18))), std::memory_order_release);
+    output_meter_.store(0.0f, std::memory_order_release);
+    clear_key_states();
     parameters_dirty_.store(true, std::memory_order_release);
     return true;
 }
@@ -252,6 +269,9 @@ void Plugin::deactivate() noexcept {
     active_.store(false, std::memory_order_release);
     engine_.reset();
     last_steady_time_ = -1;
+    frame_position_.store(0, std::memory_order_release);
+    output_meter_.store(0.0f, std::memory_order_release);
+    clear_key_states();
 }
 
 void Plugin::deactivate_entry(const clap_plugin* plugin) noexcept {
@@ -275,6 +295,9 @@ bool Plugin::start_processing_entry(const clap_plugin* plugin) noexcept {
 void Plugin::stop_processing() noexcept {
     processing_.store(false, std::memory_order_release);
     engine_.reset();
+    frame_position_.store(0, std::memory_order_release);
+    output_meter_.store(0.0f, std::memory_order_release);
+    clear_key_states();
 }
 
 void Plugin::stop_processing_entry(const clap_plugin* plugin) noexcept {
@@ -286,6 +309,9 @@ void Plugin::reset() noexcept {
     engine_.reset();
     last_steady_time_ = -1;
     last_transport_frames_ = 0;
+    frame_position_.store(0, std::memory_order_release);
+    output_meter_.store(0.0f, std::memory_order_release);
+    clear_key_states();
 }
 
 void Plugin::reset_entry(const clap_plugin* plugin) noexcept {
@@ -314,11 +340,13 @@ void Plugin::render_segment(const clap_process& process_data, std::uint32_t star
         return;
     if (process_data.audio_outputs_count == 0 || process_data.audio_outputs == nullptr) {
         engine_.render_add_float(nullptr, nullptr, frames);
+        update_output_meter(0.0, frames);
         return;
     }
     clap_audio_buffer& buffer = process_data.audio_outputs[0];
     if (buffer.channel_count == 0) {
         engine_.render_add_float(nullptr, nullptr, frames);
+        update_output_meter(0.0, frames);
         return;
     }
     const double output_gain = std::pow(10.0,
@@ -329,15 +357,26 @@ void Plugin::render_segment(const clap_process& process_data, std::uint32_t star
             ? buffer.data32[1] + start : nullptr;
         engine_.render_add_float(left, right, frames);
         scale_frames(left, right, frames, output_gain);
+        update_output_meter(peak_frames(left, right, frames), frames);
     } else if (buffer.data64 != nullptr && buffer.data64[0] != nullptr) {
         double* left = buffer.data64[0] + start;
         double* right = buffer.channel_count > 1 && buffer.data64[1] != nullptr
             ? buffer.data64[1] + start : nullptr;
         engine_.render_add_double(left, right, frames);
         scale_frames(left, right, frames, output_gain);
+        update_output_meter(peak_frames(left, right, frames), frames);
     } else {
         engine_.render_add_float(nullptr, nullptr, frames);
+        update_output_meter(0.0, frames);
     }
+}
+
+void Plugin::update_output_meter(double peak, std::uint32_t frames) noexcept {
+    const double decay = std::exp(-static_cast<double>(frames) / (sample_rate_ * 0.18));
+    const double previous = output_meter_.load(std::memory_order_acquire) * decay;
+    const double current = std::isfinite(peak) ? std::max(0.0, peak) : 0.0;
+    output_meter_.store(static_cast<float>(std::max(previous, current)),
+        std::memory_order_release);
 }
 
 void Plugin::handle_note(const clap_event_note* note, bool on) noexcept {
@@ -347,17 +386,20 @@ void Plugin::handle_note(const clap_event_note* note, bool on) noexcept {
         if (note->channel < 0 || note->channel > 15 || note->key < 0 || note->key > 127)
             return;
         const int velocity = static_cast<int>(std::lround(std::clamp(note->velocity, 0.0, 1.0) * 127.0));
-        if (velocity > 0)
+        if (velocity > 0) {
             engine_.note_on(note->key, velocity, note->channel, note->note_id);
+            set_key_state(note->key, true);
+        }
         return;
     }
     if (note->key < 0) {
-        engine_.all_notes_off();
+        handle_all_notes_off();
         return;
     }
     if (note->key > 127 || note->channel > 15)
         return;
     engine_.note_off(note->key, note->channel, note->note_id);
+    set_key_state(note->key, false);
 }
 
 void Plugin::handle_midi(const clap_event_midi* midi) noexcept {
@@ -367,12 +409,83 @@ void Plugin::handle_midi(const clap_event_midi* midi) noexcept {
     const std::uint8_t channel = midi->data[0] & 0x0f;
     const int key = midi->data[1] & 0x7f;
     const int velocity = midi->data[2] & 0x7f;
-    if (status == 0x90 && velocity > 0)
+    if (status == 0x90 && velocity > 0) {
         engine_.note_on(key, velocity, channel, -1);
-    else if (status == 0x80 || (status == 0x90 && velocity == 0))
+        set_key_state(key, true);
+    } else if (status == 0x80 || (status == 0x90 && velocity == 0)) {
         engine_.note_off(key, channel, -1);
-    else if (status == 0xb0 && (key == 120 || key == 123))
-        engine_.all_notes_off();
+        set_key_state(key, false);
+    } else if (status == 0xb0 && (key == 120 || key == 123)) {
+        handle_all_notes_off();
+    }
+}
+
+void Plugin::set_key_state(int key, bool on) noexcept {
+    if (key < 0 || key > 127)
+        return;
+    const bool was_active = key_active_[key].exchange(on, std::memory_order_acq_rel);
+    if (!on && !was_active)
+        return;
+    const std::uint64_t now = frame_position_.load(std::memory_order_acquire);
+    const std::uint64_t flash = key_flash_frames_.load(std::memory_order_acquire);
+    key_flash_until_[key].store(now + flash, std::memory_order_release);
+}
+
+void Plugin::clear_key_states() noexcept {
+    for (int key = 0; key < 128; ++key) {
+        key_active_[key].store(false, std::memory_order_release);
+        key_flash_until_[key].store(0, std::memory_order_release);
+    }
+    gui_note_queue_.tail.store(gui_note_queue_.head.load(std::memory_order_acquire),
+        std::memory_order_release);
+    gui_all_notes_off_.store(false, std::memory_order_release);
+}
+
+void Plugin::handle_all_notes_off() noexcept {
+    engine_.all_notes_off();
+    const std::uint64_t now = frame_position_.load(std::memory_order_acquire);
+    const std::uint64_t flash = key_flash_frames_.load(std::memory_order_acquire);
+    for (int key = 0; key < 128; ++key) {
+        if (key_active_[key].exchange(false, std::memory_order_acq_rel))
+            key_flash_until_[key].store(now + flash, std::memory_order_release);
+    }
+}
+
+void Plugin::enqueue_gui_note(int key, bool on, int velocity) noexcept {
+    if (key < 0 || key > 127)
+        return;
+    const std::uint64_t head = gui_note_queue_.head.load(std::memory_order_relaxed);
+    const std::uint64_t tail = gui_note_queue_.tail.load(std::memory_order_acquire);
+    if (head - tail >= GuiNoteQueue::capacity) {
+        if (!on)
+            gui_all_notes_off_.store(true, std::memory_order_release);
+        return;
+    }
+    gui_note_queue_.events[head % GuiNoteQueue::capacity] = GuiNoteEvent{
+        static_cast<std::uint8_t>(key),
+        static_cast<std::uint8_t>(std::clamp(velocity, 0, 127)),
+        on
+    };
+    gui_note_queue_.head.store(head + 1, std::memory_order_release);
+}
+
+void Plugin::drain_gui_notes() noexcept {
+    if (gui_all_notes_off_.exchange(false, std::memory_order_acq_rel))
+        handle_all_notes_off();
+    while (true) {
+        const std::uint64_t tail = gui_note_queue_.tail.load(std::memory_order_relaxed);
+        if (tail == gui_note_queue_.head.load(std::memory_order_acquire))
+            break;
+        const GuiNoteEvent event = gui_note_queue_.events[tail % GuiNoteQueue::capacity];
+        if (event.on) {
+            engine_.note_on(event.key, event.velocity, 0, -1);
+            set_key_state(event.key, true);
+        } else {
+            engine_.note_off(event.key, 0, -1);
+            set_key_state(event.key, false);
+        }
+        gui_note_queue_.tail.store(tail + 1, std::memory_order_release);
+    }
 }
 
 void Plugin::handle_event(const clap_event_header* header) noexcept {
@@ -403,7 +516,7 @@ void Plugin::handle_transport(std::int64_t steady_time, std::uint32_t frames) no
     if (last_steady_time_ >= 0 &&
         (steady_time < last_steady_time_ ||
          steady_time > last_steady_time_ + static_cast<std::int64_t>(last_transport_frames_)))
-        engine_.all_notes_off();
+        handle_all_notes_off();
     last_steady_time_ = steady_time;
     last_transport_frames_ = frames;
 }
@@ -412,10 +525,12 @@ clap_process_status Plugin::process(const clap_process* process_data) noexcept {
     if (process_data == nullptr || !active_.load(std::memory_order_acquire) ||
         !processing_.load(std::memory_order_acquire))
         return CLAP_PROCESS_ERROR;
+    const std::uint64_t block_start = frame_position_.load(std::memory_order_acquire);
     update_engine_instrument();
     apply_pending_parameters();
     drain_parameter_queue(process_data->out_events);
     handle_transport(process_data->steady_time, process_data->frames_count);
+    drain_gui_notes();
     clear_audio(*process_data);
 
     std::uint32_t frame = 0;
@@ -436,6 +551,7 @@ clap_process_status Plugin::process(const clap_process* process_data) noexcept {
     }
     if (frame < process_data->frames_count)
         render_segment(*process_data, frame, process_data->frames_count - frame);
+    frame_position_.store(block_start + process_data->frames_count, std::memory_order_release);
     return CLAP_PROCESS_CONTINUE;
 }
 
@@ -786,6 +902,37 @@ const char* Plugin::status_text() const noexcept {
 
 std::uint32_t Plugin::loaded_region_count() const noexcept {
     return loaded_regions_.load(std::memory_order_acquire);
+}
+
+double Plugin::output_level() const noexcept {
+    return output_meter_.load(std::memory_order_acquire);
+}
+
+double Plugin::keyboard_level(int key) const noexcept {
+    if (key < 0 || key > 127)
+        return 0.0;
+    if (key_active_[key].load(std::memory_order_acquire))
+        return 1.0;
+    const std::uint64_t now = frame_position_.load(std::memory_order_acquire);
+    const std::uint64_t until = key_flash_until_[key].load(std::memory_order_acquire);
+    const std::uint64_t flash = key_flash_frames_.load(std::memory_order_acquire);
+    if (flash == 0 || now >= until)
+        return 0.0;
+    return std::clamp(static_cast<double>(until - now) / static_cast<double>(flash), 0.0, 1.0);
+}
+
+void Plugin::gui_note_on(int key, int velocity) noexcept {
+    if (!processing_.load(std::memory_order_acquire))
+        return;
+    enqueue_gui_note(key, true, velocity);
+    if (!processing_.load(std::memory_order_acquire))
+        enqueue_gui_note(key, false, 0);
+}
+
+void Plugin::gui_note_off(int key) noexcept {
+    if (!processing_.load(std::memory_order_acquire))
+        return;
+    enqueue_gui_note(key, false, 0);
 }
 
 void Plugin::notify_editor() noexcept {

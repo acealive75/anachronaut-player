@@ -50,6 +50,10 @@ public:
     const char* loaded_name() const noexcept override;
     const char* status_text() const noexcept override;
     std::uint32_t loaded_region_count() const noexcept override;
+    double output_level() const noexcept override;
+    double keyboard_level(int key) const noexcept override;
+    void gui_note_on(int key, int velocity) noexcept override;
+    void gui_note_off(int key) noexcept override;
 
 private:
     enum class ParameterEventType : std::uint8_t { begin, value, end };
@@ -64,6 +68,19 @@ private:
     struct ParameterQueue {
         static constexpr std::size_t capacity = 128;
         std::array<ParameterEvent, capacity> events{};
+        std::atomic<std::uint64_t> head{0};
+        std::atomic<std::uint64_t> tail{0};
+    };
+
+    struct GuiNoteEvent {
+        std::uint8_t key = 0;
+        std::uint8_t velocity = 0;
+        bool on = false;
+    };
+
+    struct GuiNoteQueue {
+        static constexpr std::size_t capacity = 256;
+        std::array<GuiNoteEvent, capacity> events{};
         std::atomic<std::uint64_t> head{0};
         std::atomic<std::uint64_t> tail{0};
     };
@@ -90,6 +107,13 @@ private:
     std::atomic<double> panorama_{param_default(ParamId::panorama)};
     std::atomic<double> volume_db_{param_default(ParamId::volume_db)};
     std::atomic<bool> parameters_dirty_{true};
+    std::atomic<float> output_meter_{0.0f};
+    std::atomic<std::uint64_t> frame_position_{0};
+    std::atomic<std::uint64_t> key_flash_frames_{8640};
+    std::array<std::atomic<bool>, 128> key_active_{};
+    std::array<std::atomic<std::uint64_t>, 128> key_flash_until_{};
+    GuiNoteQueue gui_note_queue_;
+    std::atomic<bool> gui_all_notes_off_{false};
 
     ParameterQueue parameter_queue_;
     std::atomic_flag parameter_queue_lock_ = ATOMIC_FLAG_INIT;
@@ -130,6 +154,12 @@ private:
     void handle_transport(std::int64_t steady_time, std::uint32_t frames) noexcept;
     void handle_note(const clap_event_note* note, bool on) noexcept;
     void handle_midi(const clap_event_midi* midi) noexcept;
+    void handle_all_notes_off() noexcept;
+    void update_output_meter(double peak, std::uint32_t frames) noexcept;
+    void set_key_state(int key, bool on) noexcept;
+    void clear_key_states() noexcept;
+    void enqueue_gui_note(int key, bool on, int velocity) noexcept;
+    void drain_gui_notes() noexcept;
 
     void apply_parameter(ParamId id, double value) noexcept;
     void apply_pending_parameters() noexcept;
