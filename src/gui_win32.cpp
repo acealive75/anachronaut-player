@@ -20,8 +20,8 @@ namespace {
 
 constexpr wchar_t window_class_name[] = L"AnachronautPlayerWindow";
 constexpr UINT_PTR refresh_timer_id = 1;
-constexpr double track_x = 300.0;
-constexpr double track_width = 440.0;
+constexpr double track_x = 190.0;
+constexpr double track_width = 550.0;
 constexpr double row_y[4] = {150.0, 214.0, 342.0, 406.0};
 constexpr double track_height = 42.0;
 constexpr double loop_x = track_x;
@@ -516,7 +516,7 @@ private:
     }
 
     void draw_loop_control(HDC dc, const Layout& layout) noexcept {
-        draw_wide_text(dc, layout, L"Loop-Modus", layout.rect(32, loop_y - 4, 270, loop_y + loop_height),
+        draw_wide_text(dc, layout, L"Loop-Modus", layout.rect(32, loop_y - 4, 170, loop_y + loop_height),
                        22, RGB(225, 225, 230), true, DT_LEFT);
         const wchar_t* labels[3] = {L"Auto", L"Ein", L"Aus"};
         const wchar_t* descriptions[3] = {L"SFZ-Vorgabe", L"Immer loopen", L"Nie loopen"};
@@ -538,8 +538,8 @@ private:
         }
         if (selected >= 0 && selected < 3) {
             draw_wide_text(dc, layout, descriptions[selected],
-                layout.rect(770, loop_y - 4, 928, loop_y + loop_height),
-                16, RGB(255, 183, 77), true, DT_RIGHT);
+                layout.rect(750, loop_y - 4, 928, loop_y + loop_height),
+                22, RGB(255, 183, 77), true, DT_RIGHT);
         }
     }
 
@@ -550,7 +550,7 @@ private:
         const double y = row_y[row];
         const bool with_meter = id == ParamId::volume_db;
         const double fader_height = track_height - (with_meter ? 18.0 : 0.0);
-        draw_wide_text(dc, layout, label, layout.rect(32, y - 4, 270, y + track_height + 4),
+        draw_wide_text(dc, layout, label, layout.rect(32, y - 4, 170, y + track_height + 4),
                        22, RGB(225, 225, 230), true, DT_LEFT);
         RECT track = layout.rect(track_x, y + 4, track_x + track_width, y + 4 + fader_height);
         HBRUSH track_brush = CreateSolidBrush(RGB(38, 38, 44));
