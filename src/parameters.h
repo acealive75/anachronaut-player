@@ -59,6 +59,14 @@ constexpr double param_default(ParamId) noexcept {
     return 0.0;
 }
 
+constexpr double param_wheel_step(ParamId id) noexcept {
+    if (id == ParamId::volume_db)
+        return 0.5;
+    if (id == ParamId::panorama)
+        return 5.0;
+    return 10.0;
+}
+
 constexpr const char* param_name(ParamId id) noexcept {
     switch (id) {
         case ParamId::attack_offset: return "Attack +";

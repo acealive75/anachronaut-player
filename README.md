@@ -24,7 +24,7 @@ Anachronaut Player ist ein natives CLAP-Instrument für Windows 11 und REAPER 7.
 - Speichern des SFZ-Pfads und der Reglerwerte im REAPER-Projekt über CLAP-State
 - Skalierbare Win32-Oberfläche mit Dateidialog
 
-Die Attack-/Release-Regler addieren ihre Zeit zu den Werten aus der SFZ-Datei. `Attack +` reicht von 0 bis 2000 ms, `Release +` von 0 bis 5000 ms. Doppelklick setzt einen Regler auf 0. Das Mausrad verändert ihn um 10, mit Shift um 1.
+Die Attack-/Release-Regler addieren ihre Zeit zu den Werten aus der SFZ-Datei. `Attack +` reicht von 0 bis 2000 ms, `Release +` von 0 bis 5000 ms. Doppelklick setzt einen Regler auf 0. Das Mausrad verändert ihn um 10.
 
 Der **Loop-Modus** wirkt global auf alle geladenen Regionen:
 
@@ -34,9 +34,9 @@ Der **Loop-Modus** wirkt global auf alle geladenen Regionen:
 
 Bei **Ein** wird die Loop-Naht mit einer automatischen Equal-Power-Überblendung von etwa 10 ms weicher gemacht. Das Loop-Ende wird dabei in den Loop-Anfang überblendet. **Auto** behält das ursprüngliche SFZ-Loop-Verhalten ohne zusätzliche Überblendung. Bei Loops mit weniger als vier Sample-Frames wird die Überblendung zum Schutz übersprungen.
 
-Der **Panorama-Regler** reicht von 100 % links über **Mitte** bis 100 % rechts. Er arbeitet als Balance-Regler: In der Mitte bleiben beide Kanäle unverändert, nach links wird der rechte Kanal leiser und nach rechts der linke. Doppelklick setzt ihn auf Mitte.
+Der **Panorama-Regler** reicht von 100 % links über **Mitte** bis 100 % rechts. Er arbeitet als Balance-Regler: In der Mitte bleiben beide Kanäle unverändert, nach links wird der rechte Kanal leiser und nach rechts der linke. Doppelklick setzt ihn auf Mitte. Das Mausrad verändert ihn um 5 %.
 
-Der **Volume-Regler** reicht von **−60 bis +12 dB** und steht standardmäßig auf **0 dB**. Er wird erst nach der Summierung aller gleichzeitig spielenden Stimmen angewendet und senkt damit auch bei mehrstimmigem Spiel den gesamten Stereo-Ausgang. Doppelklick setzt ihn auf 0 dB, das Mausrad verändert ihn um 10 dB und mit Shift um 1 dB.
+Der **Volume-Regler** reicht von **−60 bis +12 dB** und steht standardmäßig auf **0 dB**. Er wird erst nach der Summierung aller gleichzeitig spielenden Stimmen angewendet und senkt damit auch bei mehrstimmigem Spiel den gesamten Stereo-Ausgang. Doppelklick setzt ihn auf 0 dB, das Mausrad verändert ihn um 0,5 dB.
 
 Der **horizontale Output-Meter** sitzt im unteren Teil des Volume-Strahls und misst erst **nach der Summierung aller Stimmen und nach Volume**. Seine 24 Segmente verwenden die Orange-/Rot-Darstellung von Bandido und ein Abklingverhalten von etwa **180 ms**. Der Meter-Streifen ist nur eine Anzeige; Ziehen, Doppelklick und Mausrad darauf verändern Volume nicht.
 
@@ -100,7 +100,7 @@ Beim ersten CMake-Lauf wird das CLAP SDK 1.2.2 automatisch heruntergeladen. Daf�
 cd /d K:\plugin-work
 git clone https://github.com/acealive75/anachronaut-player.git
 cd /d K:\plugin-work\anachronaut-player
-git checkout vibe/velocity-toggle-53d9b8
+git checkout vibe/wheel-steps-53d9b8
 cmake -S . -B build-release -A x64
 cmake --build build-release --config Release --parallel
 ctest --test-dir build-release -C Release --output-on-failure
@@ -138,7 +138,7 @@ C:\Users\<dein-benutzername>\AppData\Local\Programs\Common\CLAP\Anachronaut.clap
 
 ## Tests und Entwicklung
 
-Die Tests decken den SFZ-Parser, WAV-Formate und eingebettete WAV-Loops, Round Robin, Loops, Loop-Übersteuerung und Loop-Überblendung, Panorama, **Volume nach der polyphonen Summierung**, Hüllkurven, Stimmenbegrenzung, CLAP-Metadaten, MIDI-/CLAP-Noten, **Velocity-Override für CLAP, MIDI und Maus einschließlich Layer-Auswahl**, **Sustain und Sostenuto einschließlich Kanaltrennung und GUI-Anzeigen**, sample-genaue Verarbeitung, aktuelle und ältere Projekt-Stände sowie Parameter-Übertragung ab. Für die Oberfläche werden die **840 × 620 Pixel**, das Aufleuchten externer Noten, mausgespielte Noten über die Audio-Warteschlange, der **Post-Volume-Meter** und die etwa **180 ms** langen Abklingphasen geprüft.
+Die Tests decken den SFZ-Parser, WAV-Formate und eingebettete WAV-Loops, Round Robin, Loops, Loop-Übersteuerung und Loop-Überblendung, Panorama, **Volume nach der polyphonen Summierung**, Hüllkurven, Stimmenbegrenzung, CLAP-Metadaten, Mausrad-Schrittweiten, MIDI-/CLAP-Noten, **Velocity-Override für CLAP, MIDI und Maus einschließlich Layer-Auswahl**, **Sustain und Sostenuto einschließlich Kanaltrennung und GUI-Anzeigen**, sample-genaue Verarbeitung, aktuelle und ältere Projekt-Stände sowie Parameter-Übertragung ab. Für die Oberfläche werden die **840 × 620 Pixel**, das Aufleuchten externer Noten, mausgespielte Noten über die Audio-Warteschlange, der **Post-Volume-Meter** und die etwa **180 ms** langen Abklingphasen geprüft.
 
 Unter Linux ist die Oberfläche bewusst nur ein Stub; der Windows-Build enthält die echte Win32-Oberfläche. Die GitHub-Actions führen Builds und Tests mit MSVC unter Windows und mit GNU C++ unter Linux aus.
 

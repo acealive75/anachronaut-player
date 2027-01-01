@@ -312,6 +312,23 @@ void test_factory_and_metadata() {
     clap_entry.deinit();
 }
 
+void test_wheel_steps() {
+    require(param_wheel_step(ParamId::attack_offset) == 10.0,
+        "attack wheel step remains 10");
+    require(param_wheel_step(ParamId::release_offset) == 10.0,
+        "release wheel step remains 10");
+    require(param_wheel_step(ParamId::panorama) == 5.0,
+        "panorama wheel step is 5");
+    require(param_wheel_step(ParamId::volume_db) == 0.5,
+        "volume wheel step is 0.5 dB");
+    require(coerce_param(ParamId::panorama,
+            param_wheel_step(ParamId::panorama)) == 5.0,
+        "panorama accepts the new wheel step");
+    require(coerce_param(ParamId::volume_db,
+            param_wheel_step(ParamId::volume_db)) == 0.5,
+        "volume accepts fractional wheel steps");
+}
+
 void test_processing_and_state() {
     const auto directory = std::filesystem::temp_directory_path() / "anachronaut-plugin-test-data";
     const auto first_sfz = make_instrument(directory, "first", 0.5f);
@@ -1027,6 +1044,7 @@ void test_pending_load_and_parameter_retry() {
 
 int main() {
     test_factory_and_metadata();
+    test_wheel_steps();
     test_processing_and_state();
     test_output_volume();
     test_keyboard_and_meter_decay();
