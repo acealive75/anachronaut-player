@@ -21,6 +21,10 @@ public:
     virtual const char* loaded_name() const noexcept = 0;
     virtual const char* status_text() const noexcept = 0;
     virtual std::uint32_t loaded_region_count() const noexcept = 0;
+    virtual double output_level() const noexcept = 0;
+    virtual double keyboard_level(int key) const noexcept = 0;
+    virtual void gui_note_on(int key, int velocity) noexcept = 0;
+    virtual void gui_note_off(int key) noexcept = 0;
 };
 
 class Editor {
@@ -41,7 +45,7 @@ public:
 };
 
 constexpr std::uint32_t editor_base_width = 960;
-constexpr std::uint32_t editor_base_height = 720;
+constexpr std::uint32_t editor_base_height = 620;
 constexpr double editor_min_scale = 0.65;
 constexpr double editor_max_scale = 3.0;
 

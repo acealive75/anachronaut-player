@@ -258,6 +258,8 @@ void test_factory_and_metadata() {
     require(std::string(descriptor->name) + " (" + descriptor->vendor + ")" ==
             "Anachronaut SFZ Player (Andreas Kleinwächter)",
         "composed display name contains the vendor exactly once");
+    require(editor_base_width == 960 && editor_base_height == 620,
+        "compact editor base size");
 
     HostContext context;
     clap_host host = make_host(context);
@@ -344,6 +346,8 @@ void test_processing_and_state() {
     require(interface->process(interface, &audio.process) == CLAP_PROCESS_CONTINUE, "process note on");
     require(audio.left[0] == 0.0f && audio.left[1] == 0.0f && audio.left[2] != 0.0f, "sample accurate note on");
     require(audio.left[3] == audio.right[3], "stereo rendering");
+    require(plugin.keyboard_level(60) > 0.99 && plugin.keyboard_level(61) == 0.0,
+        "CLAP note illuminates only its keyboard key");
 
     note.header.type = CLAP_EVENT_NOTE_OFF;
     note.header.time = 4;
@@ -353,6 +357,8 @@ void test_processing_and_state() {
     std::fill(audio.right.begin(), audio.right.end(), 99.0f);
     require(interface->process(interface, &audio.process) == CLAP_PROCESS_CONTINUE, "process note off");
     require(audio.left[0] != 0.0f && audio.left[3] != 0.0f && audio.left[4] == 0.0f, "sample accurate note off");
+    require(plugin.keyboard_level(60) > 0.0 && plugin.keyboard_level(60) < 1.0 &&
+            plugin.keyboard_level(61) == 0.0, "note off starts keyboard decay");
 
     clap_event_midi midi{};
     midi.header.size = sizeof(midi);
@@ -368,6 +374,7 @@ void test_processing_and_state() {
     audio.process.steady_time = 2 * AudioFixture::frames;
     require(interface->process(interface, &audio.process) == CLAP_PROCESS_CONTINUE, "process MIDI");
     require(audio.left[0] != 0.0f, "MIDI note on");
+    require(plugin.keyboard_level(60) > 0.99, "MIDI note illuminates keyboard key");
 
     plugin.set_parameter_from_gui(ParamId::attack_offset, 25.0);
     plugin.set_parameter_from_gui(ParamId::release_offset, 50.0);
@@ -454,10 +461,64 @@ void test_output_volume() {
                 std::abs(reduced_audio.right[index] - full_audio.right[index] * gain) < 0.0001,
             "volume attenuates the complete polyphonic stereo sum");
     }
+    const double full_meter = full.output_level();
+    const double reduced_meter = reduced.output_level();
+    require(full_meter > 0.9, "output meter measures the polyphonic sum");
+    require(std::abs(reduced_meter - full_meter * gain) < 0.001,
+        "output meter measures after volume gain");
     full_interface->stop_processing(full_interface);
     reduced_interface->stop_processing(reduced_interface);
     full_interface->deactivate(full_interface);
     reduced_interface->deactivate(reduced_interface);
+}
+
+void test_keyboard_and_meter_decay() {
+    const auto directory = std::filesystem::temp_directory_path() / "anachronaut-plugin-test-data";
+    const auto sfz = make_instrument(directory, "keyboard-meter", 0.5f);
+    HostContext context;
+    clap_host host = make_host(context);
+    Plugin plugin(&host);
+    require(plugin.init(), "keyboard meter plugin init");
+    const clap_plugin* interface = plugin.plugin_interface();
+    require(interface->activate(interface, 1000.0, 1, 64), "keyboard meter activate");
+    require(plugin.load_sfz_file(sfz.string()), "keyboard meter instrument load");
+    plugin.gui_note_on(60, 100);
+    require(plugin.keyboard_level(60) == 0.0, "inactive plugin ignores mouse notes");
+    require(interface->start_processing(interface), "keyboard meter start processing");
+
+    AudioFixture audio;
+    OutputEvents output;
+    auto output_interface = output.interface();
+    audio.process.out_events = &output_interface;
+    plugin.gui_note_on(60, 100);
+    require(interface->process(interface, &audio.process) == CLAP_PROCESS_CONTINUE,
+        "mouse note on processing");
+    require(plugin.keyboard_level(60) > 0.99, "mouse note illuminates keyboard key");
+    require(plugin.output_level() > 0.0, "mouse note reaches the sample engine");
+    const double held_meter = plugin.output_level();
+
+    plugin.gui_note_off(60);
+    audio.process.steady_time = AudioFixture::frames;
+    require(interface->process(interface, &audio.process) == CLAP_PROCESS_CONTINUE,
+        "mouse note off processing");
+    const double expected_meter = held_meter * std::exp(
+        -static_cast<double>(AudioFixture::frames) / (1000.0 * 0.18));
+    require(std::abs(plugin.output_level() - expected_meter) < 0.001,
+        "output meter uses the 180 ms decay");
+    require(plugin.keyboard_level(60) > 0.0 && plugin.keyboard_level(60) < 1.0 &&
+            plugin.keyboard_level(61) == 0.0, "mouse note off starts keyboard decay");
+
+    for (int block = 2; block < 14; ++block) {
+        audio.process.steady_time = block * AudioFixture::frames;
+        require(interface->process(interface, &audio.process) == CLAP_PROCESS_CONTINUE,
+            "silent keyboard decay processing");
+    }
+    require(plugin.keyboard_level(60) == 0.0, "keyboard flash ends after 180 ms");
+    require(plugin.output_level() < expected_meter * 0.5, "output meter keeps decaying in silence");
+    interface->stop_processing(interface);
+    require(plugin.keyboard_level(60) == 0.0 && plugin.output_level() == 0.0,
+        "stop processing clears keyboard and meter");
+    interface->deactivate(interface);
 }
 
 void test_legacy_state() {
@@ -572,6 +633,7 @@ int main() {
     test_factory_and_metadata();
     test_processing_and_state();
     test_output_volume();
+    test_keyboard_and_meter_decay();
     test_legacy_state();
     test_pending_load_and_parameter_retry();
     std::cout << "All Anachronaut plug-in tests passed\n";
