@@ -313,23 +313,19 @@ void test_factory_and_metadata() {
 }
 
 void test_wheel_steps() {
-    require(param_wheel_step(ParamId::attack_offset, false) == 10.0 &&
-            param_wheel_step(ParamId::attack_offset, true) == 1.0,
-        "attack wheel steps remain 10 and 1");
-    require(param_wheel_step(ParamId::release_offset, false) == 10.0 &&
-            param_wheel_step(ParamId::release_offset, true) == 1.0,
-        "release wheel steps remain 10 and 1");
-    require(param_wheel_step(ParamId::panorama, false) == 5.0 &&
-            param_wheel_step(ParamId::panorama, true) == 1.0,
-        "panorama wheel steps are 5 and 1");
-    require(param_wheel_step(ParamId::volume_db, false) == 0.5 &&
-            param_wheel_step(ParamId::volume_db, true) == 0.1,
-        "volume wheel steps are 0.5 and 0.1 dB");
+    require(param_wheel_step(ParamId::attack_offset) == 10.0,
+        "attack wheel step remains 10");
+    require(param_wheel_step(ParamId::release_offset) == 10.0,
+        "release wheel step remains 10");
+    require(param_wheel_step(ParamId::panorama) == 5.0,
+        "panorama wheel step is 5");
+    require(param_wheel_step(ParamId::volume_db) == 0.5,
+        "volume wheel step is 0.5 dB");
     require(coerce_param(ParamId::panorama,
-            param_wheel_step(ParamId::panorama, false)) == 5.0,
+            param_wheel_step(ParamId::panorama)) == 5.0,
         "panorama accepts the new wheel step");
     require(coerce_param(ParamId::volume_db,
-            param_wheel_step(ParamId::volume_db, false)) == 0.5,
+            param_wheel_step(ParamId::volume_db)) == 0.5,
         "volume accepts fractional wheel steps");
 }
 

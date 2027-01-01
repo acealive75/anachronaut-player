@@ -59,12 +59,12 @@ constexpr double param_default(ParamId) noexcept {
     return 0.0;
 }
 
-constexpr double param_wheel_step(ParamId id, bool fine) noexcept {
+constexpr double param_wheel_step(ParamId id) noexcept {
     if (id == ParamId::volume_db)
-        return fine ? 0.1 : 0.5;
+        return 0.5;
     if (id == ParamId::panorama)
-        return fine ? 1.0 : 5.0;
-    return fine ? 1.0 : 10.0;
+        return 5.0;
+    return 10.0;
 }
 
 constexpr const char* param_name(ParamId id) noexcept {

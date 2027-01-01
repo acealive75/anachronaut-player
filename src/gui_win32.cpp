@@ -600,7 +600,7 @@ private:
         draw_row(dc, layout, 2, L"Panorama", L"%");
         draw_row(dc, layout, 3, L"Volume", L"dB");
         draw_panel_frame(dc, layout, keyboard_frame_top, keyboard_frame_bottom);
-        draw_text(dc, layout, "Regler: Ziehen · Doppelklick: Standard · Mausrad/Shift: ±10/±1 · Panorama: ±5/±1 · Volume: ±0,5/±0,1",
+        draw_text(dc, layout, "Regler: Ziehen · Doppelklick: Standard · Mausrad: ±10 · Panorama: ±5 · Volume: ±0,5",
                   layout.rect(32, 460, 808, 474), 10, RGB(135, 135, 145), false, DT_LEFT);
         draw_text(dc, layout, "Klaviatur: Klicken oder Glissando · MIDI-Eingang wird angezeigt",
                   layout.rect(32, 476, 560, 490), 10, RGB(135, 135, 145), false, DT_LEFT);
@@ -958,7 +958,7 @@ public:
                 const int row = self->hit_row(point);
                 if (row >= 0) {
                     const ParamId id = self->row_param(row);
-                    const double step = param_wheel_step(id, (wparam & MK_SHIFT) != 0);
+                    const double step = param_wheel_step(id);
                     self->delegate_.begin_parameter_gesture(id);
                     self->set_row_value(row, self->delegate_.parameter_value(id) + direction * step);
                     self->delegate_.end_parameter_gesture(id);
