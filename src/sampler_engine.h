@@ -40,12 +40,15 @@ public:
     void reset() noexcept;
     void note_on(int key, int velocity, int channel, int note_id) noexcept;
     void note_off(int key, int channel, int note_id) noexcept;
+    void set_sustain_pedal(int channel, bool down) noexcept;
+    void set_sostenuto_pedal(int channel, bool down) noexcept;
     void all_notes_off() noexcept;
     void render_add_float(float* left, float* right, std::size_t frames) noexcept;
     void render_add_double(double* left, double* right, std::size_t frames) noexcept;
 
     [[nodiscard]] std::size_t active_voices() const noexcept;
     [[nodiscard]] VoiceInfo voice_info(std::size_t index) const noexcept;
+    [[nodiscard]] bool key_held(int key) const noexcept;
 
 private:
     enum class EnvelopeStage {
@@ -61,6 +64,9 @@ private:
         int key = 0;
         int channel = 0;
         int note_id = -1;
+        bool note_released = false;
+        bool sustain_held = false;
+        bool sostenuto_held = false;
         double position = 0.0;
         double pitch_ratio = 1.0;
         double step = 1.0;
@@ -92,6 +98,8 @@ private:
     void render_add(T* left, T* right, std::size_t frames) noexcept;
 
     std::array<Voice, max_voices> voices_{};
+    std::array<bool, 16> sustain_pedals_{};
+    std::array<bool, 16> sostenuto_pedals_{};
     std::array<int, max_round_robin_groups> round_robin_next_{};
     std::array<int, max_round_robin_groups> round_robin_lengths_{};
     const Instrument* instrument_ = nullptr;

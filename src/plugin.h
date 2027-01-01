@@ -56,6 +56,8 @@ public:
     void gui_note_off(int key) noexcept override;
     bool latch_enabled() const noexcept override;
     void set_latch_enabled(bool enabled) noexcept override;
+    bool sustain_pedal_active() const noexcept override;
+    bool sostenuto_pedal_active() const noexcept override;
 
 private:
     enum class ParameterEventType : std::uint8_t { begin, value, end };
@@ -117,6 +119,10 @@ private:
     std::array<std::atomic<bool>, 128> key_latched_{};
     std::atomic<bool> latch_enabled_{false};
     std::atomic<bool> latch_release_requested_{false};
+    std::array<std::atomic<bool>, 16> sustain_pedal_down_{};
+    std::array<std::atomic<bool>, 16> sostenuto_pedal_down_{};
+    std::atomic<bool> sustain_pedal_active_{false};
+    std::atomic<bool> sostenuto_pedal_active_{false};
     GuiNoteQueue gui_note_queue_;
     std::atomic<bool> gui_all_notes_off_{false};
 
@@ -159,6 +165,7 @@ private:
     void handle_transport(std::int64_t steady_time, std::uint32_t frames) noexcept;
     void handle_note(const clap_event_note* note, bool on) noexcept;
     void handle_midi(const clap_event_midi* midi) noexcept;
+    void handle_pedal(int controller, bool down, int channel) noexcept;
     void handle_engine_note_on(int key, int velocity, int channel, int note_id) noexcept;
     void handle_engine_note_off(int key, int channel, int note_id) noexcept;
     void release_latched_key(int key) noexcept;
@@ -167,7 +174,9 @@ private:
     void handle_all_notes_off() noexcept;
     void update_output_meter(double peak, std::uint32_t frames) noexcept;
     void set_key_state(int key, bool on) noexcept;
+    void update_key_states_from_engine() noexcept;
     void clear_key_states() noexcept;
+    void clear_pedal_states() noexcept;
     void enqueue_gui_note(int key, bool on, int velocity) noexcept;
     void drain_gui_notes() noexcept;
 

@@ -27,6 +27,8 @@ public:
     virtual void gui_note_off(int key) noexcept = 0;
     virtual bool latch_enabled() const noexcept = 0;
     virtual void set_latch_enabled(bool enabled) noexcept = 0;
+    virtual bool sustain_pedal_active() const noexcept = 0;
+    virtual bool sostenuto_pedal_active() const noexcept = 0;
 };
 
 class Editor {
