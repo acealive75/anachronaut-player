@@ -671,6 +671,111 @@ void test_latch() {
     interface->deactivate(interface);
 }
 
+void test_velocity_override() {
+    const auto directory = std::filesystem::temp_directory_path() / "anachronaut-plugin-test-data";
+    std::filesystem::create_directories(directory);
+    const auto low_wav = directory / "velocity-low.wav";
+    const auto high_wav = directory / "velocity-high.wav";
+    const auto sfz = directory / "velocity-override.sfz";
+    write_test_wav(low_wav, std::vector<float>(64, 0.25f));
+    write_test_wav(high_wav, std::vector<float>(64, 0.5f));
+    std::ofstream stream(sfz);
+    stream << "<region> key=60 lovel=0 hivel=63 sample=" << low_wav.filename().string() << "\n";
+    stream << "<region> key=60 lovel=64 hivel=127 sample=" << high_wav.filename().string() << "\n";
+    stream.close();
+
+    HostContext context;
+    clap_host host = make_host(context);
+    Plugin plugin(&host);
+    require(plugin.init(), "velocity plugin init");
+    const clap_plugin* interface = plugin.plugin_interface();
+    require(interface->activate(interface, 1000.0, 1, 64), "velocity activate");
+    require(plugin.load_sfz_file(sfz.string()), "velocity instrument load");
+    require(interface->start_processing(interface), "velocity start processing");
+
+    AudioFixture audio;
+    OutputEvents output;
+    auto output_interface = output.interface();
+    audio.process.out_events = &output_interface;
+    InputEvents input;
+    auto input_interface = input.interface();
+    audio.process.in_events = &input_interface;
+    clap_event_note note{};
+    note.header.size = sizeof(note);
+    note.header.space_id = CLAP_CORE_EVENT_SPACE_ID;
+    note.header.time = 0;
+    note.note_id = 60;
+    note.port_index = 0;
+    note.channel = 0;
+    note.key = 60;
+    clap_event_midi midi{};
+    midi.header.size = sizeof(midi);
+    midi.header.space_id = CLAP_CORE_EVENT_SPACE_ID;
+    midi.header.type = CLAP_EVENT_MIDI;
+    midi.header.time = 0;
+    midi.port_index = 0;
+    midi.data[0] = 0x90;
+    midi.data[1] = 60;
+    std::int64_t steady_time = 0;
+
+    auto process_event = [&](const clap_event_header* event) {
+        input.events.clear();
+        if (event != nullptr)
+            input.events.push_back(event);
+        audio.process.steady_time = steady_time;
+        steady_time += AudioFixture::frames;
+        require(interface->process(interface, &audio.process) == CLAP_PROCESS_CONTINUE,
+            "velocity event processing");
+    };
+    auto note_event = [&](bool on, double velocity) {
+        note.header.type = static_cast<std::uint16_t>(on ? CLAP_EVENT_NOTE_ON : CLAP_EVENT_NOTE_OFF);
+        note.velocity = on ? velocity : 0.0;
+        process_event(&note.header);
+    };
+    auto midi_event = [&](bool on, int velocity) {
+        midi.data[0] = static_cast<std::uint8_t>(on ? 0x90 : 0x80);
+        midi.data[2] = static_cast<std::uint8_t>(on ? velocity : 0);
+        process_event(&midi.header);
+    };
+    const double normal_level = 0.25 * 32.0 / 127.0;
+
+    require(plugin.velocity_enabled(), "velocity sensitivity defaults to on");
+    note_event(true, 32.0 / 127.0);
+    require(std::abs(audio.left[0] - normal_level) < 0.0001,
+        "velocity on preserves the input level and lower layer");
+    note_event(false, 0.0);
+    require(audio.left[0] == 0.0f, "velocity test note off");
+
+    plugin.set_velocity_enabled(false);
+    require(!plugin.velocity_enabled(), "velocity override disables from GUI");
+    note_event(true, 32.0 / 127.0);
+    require(std::abs(audio.left[0] - 0.5) < 0.0001,
+        "velocity off applies full gain and selects the upper CLAP layer");
+    note_event(false, 0.0);
+
+    midi_event(true, 16);
+    require(std::abs(audio.left[0] - 0.5) < 0.0001,
+        "velocity off applies full velocity to MIDI notes");
+    midi_event(false, 0);
+    require(audio.left[0] == 0.0f, "velocity MIDI note off");
+
+    plugin.gui_note_on(60, 8);
+    process_event(nullptr);
+    require(std::abs(audio.left[0] - 0.5) < 0.0001,
+        "velocity off applies full velocity to mouse notes");
+    plugin.gui_note_off(60);
+    process_event(nullptr);
+    require(audio.left[0] == 0.0f, "velocity mouse note off");
+
+    plugin.set_velocity_enabled(true);
+    note_event(true, 32.0 / 127.0);
+    require(std::abs(audio.left[0] - normal_level) < 0.0001,
+        "velocity on restores normal sensitivity and layer selection");
+    note_event(false, 0.0);
+    interface->stop_processing(interface);
+    interface->deactivate(interface);
+}
+
 void test_pedals() {
     const auto directory = std::filesystem::temp_directory_path() / "anachronaut-plugin-test-data";
     std::filesystem::create_directories(directory);
@@ -926,6 +1031,7 @@ int main() {
     test_output_volume();
     test_keyboard_and_meter_decay();
     test_latch();
+    test_velocity_override();
     test_pedals();
     test_legacy_state();
     test_pending_load_and_parameter_retry();

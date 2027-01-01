@@ -56,6 +56,8 @@ public:
     void gui_note_off(int key) noexcept override;
     bool latch_enabled() const noexcept override;
     void set_latch_enabled(bool enabled) noexcept override;
+    bool velocity_enabled() const noexcept override;
+    void set_velocity_enabled(bool enabled) noexcept override;
     bool sustain_pedal_active() const noexcept override;
     bool sostenuto_pedal_active() const noexcept override;
 
@@ -119,6 +121,7 @@ private:
     std::array<std::atomic<bool>, 128> key_latched_{};
     std::atomic<bool> latch_enabled_{false};
     std::atomic<bool> latch_release_requested_{false};
+    std::atomic<bool> velocity_enabled_{true};
     std::array<std::atomic<bool>, 16> sustain_pedal_down_{};
     std::array<std::atomic<bool>, 16> sostenuto_pedal_down_{};
     std::atomic<bool> sustain_pedal_active_{false};
