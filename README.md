@@ -93,7 +93,7 @@ Beim ersten CMake-Lauf wird das CLAP SDK 1.2.2 automatisch heruntergeladen. Daf�
 cd /d K:\plugin-work
 git clone https://github.com/acealive75/anachronaut-player.git
 cd /d K:\plugin-work\anachronaut-player
-git checkout vibe/keyboard-output-53d9b8
+git checkout vibe/clap-filename-53d9b8
 cmake -S . -B build-release -A x64
 cmake --build build-release --config Release --parallel
 ctest --test-dir build-release -C Release --output-on-failure
@@ -102,16 +102,17 @@ ctest --test-dir build-release -C Release --output-on-failure
 Nach einem Merge in `main` kannst du statt des Branches einfach den Standardbranch verwenden. Das Ergebnis liegt unter:
 
 ```text
-K:\plugin-work\anachronaut-player\build-release\Release\anachronaut.clap
+K:\plugin-work\anachronaut-player\build-release\Release\Anachronaut.clap
 ```
 
 ## Installation für REAPER
 
-Im gleichen Entwickler-Eingabefenster:
+Beende REAPER vor dem Kopieren vollständig. Danach im gleichen Entwickler-Eingabefenster:
 
 ```bat
 if not exist "%LOCALAPPDATA%\Programs\Common\CLAP" mkdir "%LOCALAPPDATA%\Programs\Common\CLAP"
-copy /y "K:\plugin-work\anachronaut-player\build-release\Release\anachronaut.clap" "%LOCALAPPDATA%\Programs\Common\CLAP\anachronaut.clap"
+if exist "%LOCALAPPDATA%\Programs\Common\CLAP\anachronaut.clap" del /q "%LOCALAPPDATA%\Programs\Common\CLAP\anachronaut.clap"
+copy /y "K:\plugin-work\anachronaut-player\build-release\Release\Anachronaut.clap" "%LOCALAPPDATA%\Programs\Common\CLAP\Anachronaut.clap"
 ```
 
 Danach:
@@ -125,7 +126,7 @@ Danach:
 Die Installationsdatei liegt dann typischerweise unter:
 
 ```text
-C:\Users\<dein-benutzername>\AppData\Local\Programs\Common\CLAP\anachronaut.clap
+C:\Users\<dein-benutzername>\AppData\Local\Programs\Common\CLAP\Anachronaut.clap
 ```
 
 ## Tests und Entwicklung
