@@ -21,7 +21,7 @@ namespace {
 constexpr wchar_t window_class_name[] = L"AnachronautPlayerWindow";
 constexpr UINT_PTR refresh_timer_id = 1;
 constexpr double track_x = 190.0;
-constexpr double track_width = 550.0;
+constexpr double track_width = 495.0;
 constexpr double row_y[4] = {150.0, 214.0, 342.0, 406.0};
 constexpr double track_height = 42.0;
 constexpr double loop_x = track_x;
@@ -549,7 +549,7 @@ private:
         const double value = delegate_.parameter_value(id);
         const double y = row_y[row];
         const bool with_meter = id == ParamId::volume_db;
-        const double fader_height = track_height - (with_meter ? 18.0 : 0.0);
+        const double fader_height = with_meter ? track_height - 18.0 : track_height * 0.9;
         draw_wide_text(dc, layout, label, layout.rect(32, y - 4, 170, y + track_height + 4),
                        22, RGB(225, 225, 230), true, DT_LEFT);
         RECT track = layout.rect(track_x, y + 4, track_x + track_width, y + 4 + fader_height);
@@ -586,7 +586,8 @@ private:
             const double meter_bottom = y + 4 + track_height;
             draw_output_meter(dc, layout, meter_top, meter_bottom, delegate_.output_level());
             draw_wide_text(dc, layout, L"OUT",
-                layout.rect(track_x + track_width + 2, meter_top, 768, meter_bottom),
+                layout.rect(track_x + track_width + 2, meter_top,
+                    track_x + track_width + 28.0, meter_bottom),
                 8, RGB(255, 183, 77), true, DT_CENTER);
         }
         wchar_t value_text[64]{};
