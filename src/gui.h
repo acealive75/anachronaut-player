@@ -44,7 +44,7 @@ public:
     virtual bool set_size(std::uint32_t width, std::uint32_t height) noexcept = 0;
 };
 
-constexpr std::uint32_t editor_base_width = 960;
+constexpr std::uint32_t editor_base_width = 840;
 constexpr std::uint32_t editor_base_height = 620;
 constexpr double editor_min_scale = 0.65;
 constexpr double editor_max_scale = 3.0;
