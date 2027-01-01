@@ -521,6 +521,156 @@ void test_keyboard_and_meter_decay() {
     interface->deactivate(interface);
 }
 
+void test_latch() {
+    const auto directory = std::filesystem::temp_directory_path() / "anachronaut-plugin-test-data";
+    const auto sfz = make_instrument(directory, "latch", 0.5f);
+    HostContext context;
+    clap_host host = make_host(context);
+    Plugin plugin(&host);
+    require(plugin.init(), "latch plugin init");
+    const clap_plugin* interface = plugin.plugin_interface();
+    require(interface->activate(interface, 1000.0, 1, 64), "latch activate");
+    require(plugin.load_sfz_file(sfz.string()), "latch instrument load");
+
+    AudioFixture audio;
+    OutputEvents output;
+    auto output_interface = output.interface();
+    audio.process.out_events = &output_interface;
+    clap_event_note note{};
+    note.header.size = sizeof(note);
+    note.header.space_id = CLAP_CORE_EVENT_SPACE_ID;
+    note.header.type = CLAP_EVENT_NOTE_ON;
+    note.header.time = 0;
+    note.note_id = 7;
+    note.port_index = 0;
+    note.channel = 0;
+    note.key = 60;
+    note.velocity = 1.0;
+    InputEvents input;
+    input.events.push_back(&note.header);
+    auto input_interface = input.interface();
+    audio.process.in_events = &input_interface;
+
+    require(!plugin.latch_enabled(), "latch defaults to off");
+    require(interface->start_processing(interface), "latch start processing");
+    plugin.set_latch_enabled(true);
+    require(plugin.latch_enabled(), "latch enables from GUI");
+    require(interface->process(interface, &audio.process) == CLAP_PROCESS_CONTINUE,
+        "latch note on processing");
+    require(audio.left[0] != 0.0f && plugin.keyboard_level(60) > 0.99,
+        "first note on starts latched voice");
+
+    note.header.type = CLAP_EVENT_NOTE_OFF;
+    note.velocity = 0.0;
+    audio.process.steady_time = AudioFixture::frames;
+    require(interface->process(interface, &audio.process) == CLAP_PROCESS_CONTINUE,
+        "latched note off processing");
+    require(audio.left[0] != 0.0f && plugin.keyboard_level(60) > 0.99,
+        "note off does not release latched voice");
+
+    note.header.type = CLAP_EVENT_NOTE_ON;
+    note.velocity = 1.0;
+    audio.process.steady_time = 2 * AudioFixture::frames;
+    require(interface->process(interface, &audio.process) == CLAP_PROCESS_CONTINUE,
+        "second note on processing");
+    require(audio.left[0] == 0.0f && plugin.keyboard_level(60) > 0.0 &&
+            plugin.keyboard_level(60) < 1.0, "second note on releases latched voice");
+
+    note.header.type = CLAP_EVENT_NOTE_OFF;
+    note.velocity = 0.0;
+    audio.process.steady_time = 3 * AudioFixture::frames;
+    require(interface->process(interface, &audio.process) == CLAP_PROCESS_CONTINUE,
+        "released note off processing");
+    require(audio.left[0] == 0.0f, "released latch stays silent");
+
+    input.events.clear();
+    plugin.gui_note_on(60, 100);
+    plugin.gui_note_off(60);
+    audio.process.steady_time = 4 * AudioFixture::frames;
+    require(interface->process(interface, &audio.process) == CLAP_PROCESS_CONTINUE,
+        "mouse latch processing");
+    require(audio.left[0] != 0.0f && plugin.keyboard_level(60) > 0.99,
+        "mouse click and release leaves note latched");
+
+    plugin.set_latch_enabled(false);
+    require(!plugin.latch_enabled(), "latch disables from GUI");
+    audio.process.steady_time = 5 * AudioFixture::frames;
+    require(interface->process(interface, &audio.process) == CLAP_PROCESS_CONTINUE,
+        "latch disable processing");
+    require(audio.left[0] == 0.0f && plugin.keyboard_level(60) < 1.0,
+        "disabling latch releases latched voices");
+
+    plugin.set_latch_enabled(true);
+    plugin.gui_note_on(60, 100);
+    plugin.gui_note_off(60);
+    audio.process.steady_time = 6 * AudioFixture::frames;
+    require(interface->process(interface, &audio.process) == CLAP_PROCESS_CONTINUE,
+        "latch reenable processing");
+    require(audio.left[0] != 0.0f, "latch can be reenabled");
+
+    clap_event_midi midi{};
+    midi.header.size = sizeof(midi);
+    midi.header.space_id = CLAP_CORE_EVENT_SPACE_ID;
+    midi.header.type = CLAP_EVENT_MIDI;
+    midi.header.time = 0;
+    midi.port_index = 0;
+    midi.data[0] = 0xb0;
+    midi.data[1] = 123;
+    midi.data[2] = 0;
+    input.events.push_back(&midi.header);
+    audio.process.steady_time = 7 * AudioFixture::frames;
+    require(interface->process(interface, &audio.process) == CLAP_PROCESS_CONTINUE,
+        "all notes off processing");
+    require(audio.left[0] == 0.0f, "all notes off releases latched voices");
+
+    input.events.clear();
+    plugin.gui_note_on(60, 100);
+    plugin.gui_note_off(60);
+    audio.process.steady_time = 8 * AudioFixture::frames;
+    require(interface->process(interface, &audio.process) == CLAP_PROCESS_CONTINUE,
+        "new latch after all notes off processing");
+    require(audio.left[0] != 0.0f, "new note after all notes off starts a fresh latch");
+
+    plugin.set_latch_enabled(false);
+    audio.process.steady_time = 9 * AudioFixture::frames;
+    require(interface->process(interface, &audio.process) == CLAP_PROCESS_CONTINUE,
+        "final latch disable processing");
+    require(audio.left[0] == 0.0f, "final latch disable releases voice");
+
+    plugin.gui_note_on(60, 100);
+    plugin.gui_note_off(60);
+    audio.process.steady_time = 10 * AudioFixture::frames;
+    require(interface->process(interface, &audio.process) == CLAP_PROCESS_CONTINUE,
+        "momentary processing after latch disable");
+    require(audio.left[0] == 0.0f, "disabled latch restores momentary note off");
+
+    plugin.set_latch_enabled(true);
+    plugin.gui_note_on(60, 100);
+    plugin.gui_note_off(60);
+    audio.process.steady_time = 11 * AudioFixture::frames;
+    require(interface->process(interface, &audio.process) == CLAP_PROCESS_CONTINUE,
+        "latch before stop processing");
+    require(audio.left[0] != 0.0f, "latch is active before stop");
+    interface->stop_processing(interface);
+    require(plugin.keyboard_level(60) == 0.0 && plugin.output_level() == 0.0,
+        "stop clears latched keyboard and output state");
+
+    require(interface->start_processing(interface), "restart after latch stop");
+    plugin.gui_note_on(60, 100);
+    plugin.gui_note_off(60);
+    audio.process.steady_time = 12 * AudioFixture::frames;
+    require(interface->process(interface, &audio.process) == CLAP_PROCESS_CONTINUE,
+        "new latch after restart processing");
+    require(audio.left[0] != 0.0f, "new note after restart starts a fresh latch");
+    plugin.set_latch_enabled(false);
+    audio.process.steady_time = 13 * AudioFixture::frames;
+    require(interface->process(interface, &audio.process) == CLAP_PROCESS_CONTINUE,
+        "post-restart latch disable processing");
+    require(audio.left[0] == 0.0f, "post-restart latch disable releases voice");
+    interface->stop_processing(interface);
+    interface->deactivate(interface);
+}
+
 void test_legacy_state() {
     const auto directory = std::filesystem::temp_directory_path() / "anachronaut-plugin-test-data";
     const auto first_sfz = make_instrument(directory, "first", 0.5f);
@@ -634,6 +784,7 @@ int main() {
     test_processing_and_state();
     test_output_volume();
     test_keyboard_and_meter_decay();
+    test_latch();
     test_legacy_state();
     test_pending_load_and_parameter_retry();
     std::cout << "All Anachronaut plug-in tests passed\n";

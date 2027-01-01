@@ -54,6 +54,8 @@ public:
     double keyboard_level(int key) const noexcept override;
     void gui_note_on(int key, int velocity) noexcept override;
     void gui_note_off(int key) noexcept override;
+    bool latch_enabled() const noexcept override;
+    void set_latch_enabled(bool enabled) noexcept override;
 
 private:
     enum class ParameterEventType : std::uint8_t { begin, value, end };
@@ -112,6 +114,9 @@ private:
     std::atomic<std::uint64_t> key_flash_frames_{8640};
     std::array<std::atomic<bool>, 128> key_active_{};
     std::array<std::atomic<std::uint64_t>, 128> key_flash_until_{};
+    std::array<std::atomic<bool>, 128> key_latched_{};
+    std::atomic<bool> latch_enabled_{false};
+    std::atomic<bool> latch_release_requested_{false};
     GuiNoteQueue gui_note_queue_;
     std::atomic<bool> gui_all_notes_off_{false};
 
@@ -154,6 +159,11 @@ private:
     void handle_transport(std::int64_t steady_time, std::uint32_t frames) noexcept;
     void handle_note(const clap_event_note* note, bool on) noexcept;
     void handle_midi(const clap_event_midi* midi) noexcept;
+    void handle_engine_note_on(int key, int velocity, int channel, int note_id) noexcept;
+    void handle_engine_note_off(int key, int channel, int note_id) noexcept;
+    void release_latched_key(int key) noexcept;
+    void release_latched_notes() noexcept;
+    void process_latch_release() noexcept;
     void handle_all_notes_off() noexcept;
     void update_output_meter(double peak, std::uint32_t frames) noexcept;
     void set_key_state(int key, bool on) noexcept;

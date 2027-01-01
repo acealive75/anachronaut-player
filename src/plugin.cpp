@@ -386,10 +386,8 @@ void Plugin::handle_note(const clap_event_note* note, bool on) noexcept {
         if (note->channel < 0 || note->channel > 15 || note->key < 0 || note->key > 127)
             return;
         const int velocity = static_cast<int>(std::lround(std::clamp(note->velocity, 0.0, 1.0) * 127.0));
-        if (velocity > 0) {
-            engine_.note_on(note->key, velocity, note->channel, note->note_id);
-            set_key_state(note->key, true);
-        }
+        if (velocity > 0)
+            handle_engine_note_on(note->key, velocity, note->channel, note->note_id);
         return;
     }
     if (note->key < 0) {
@@ -398,8 +396,7 @@ void Plugin::handle_note(const clap_event_note* note, bool on) noexcept {
     }
     if (note->key > 127 || note->channel > 15)
         return;
-    engine_.note_off(note->key, note->channel, note->note_id);
-    set_key_state(note->key, false);
+    handle_engine_note_off(note->key, note->channel, note->note_id);
 }
 
 void Plugin::handle_midi(const clap_event_midi* midi) noexcept {
@@ -410,14 +407,54 @@ void Plugin::handle_midi(const clap_event_midi* midi) noexcept {
     const int key = midi->data[1] & 0x7f;
     const int velocity = midi->data[2] & 0x7f;
     if (status == 0x90 && velocity > 0) {
-        engine_.note_on(key, velocity, channel, -1);
-        set_key_state(key, true);
+        handle_engine_note_on(key, velocity, channel, -1);
     } else if (status == 0x80 || (status == 0x90 && velocity == 0)) {
-        engine_.note_off(key, channel, -1);
-        set_key_state(key, false);
+        handle_engine_note_off(key, channel, -1);
     } else if (status == 0xb0 && (key == 120 || key == 123)) {
         handle_all_notes_off();
     }
+}
+
+void Plugin::handle_engine_note_on(int key, int velocity, int channel, int note_id) noexcept {
+    if (key < 0 || key > 127)
+        return;
+    const bool latch = latch_enabled_.load(std::memory_order_acquire);
+    if (latch && key_latched_[key].load(std::memory_order_acquire)) {
+        release_latched_key(key);
+        return;
+    }
+    engine_.note_on(key, velocity, channel, note_id);
+    if (latch)
+        key_latched_[key].store(true, std::memory_order_release);
+    set_key_state(key, true);
+}
+
+void Plugin::handle_engine_note_off(int key, int channel, int note_id) noexcept {
+    if (key < 0 || key > 127)
+        return;
+    if (latch_enabled_.load(std::memory_order_acquire) &&
+        key_latched_[key].load(std::memory_order_acquire))
+        return;
+    engine_.note_off(key, channel, note_id);
+    set_key_state(key, false);
+}
+
+void Plugin::release_latched_key(int key) noexcept {
+    if (key < 0 || key > 127 ||
+        !key_latched_[key].exchange(false, std::memory_order_acq_rel))
+        return;
+    engine_.note_off(key, -1, -1);
+    set_key_state(key, false);
+}
+
+void Plugin::release_latched_notes() noexcept {
+    for (int key = 0; key < 128; ++key)
+        release_latched_key(key);
+}
+
+void Plugin::process_latch_release() noexcept {
+    if (latch_release_requested_.exchange(false, std::memory_order_acq_rel))
+        release_latched_notes();
 }
 
 void Plugin::set_key_state(int key, bool on) noexcept {
@@ -435,10 +472,12 @@ void Plugin::clear_key_states() noexcept {
     for (int key = 0; key < 128; ++key) {
         key_active_[key].store(false, std::memory_order_release);
         key_flash_until_[key].store(0, std::memory_order_release);
+        key_latched_[key].store(false, std::memory_order_release);
     }
     gui_note_queue_.tail.store(gui_note_queue_.head.load(std::memory_order_acquire),
         std::memory_order_release);
     gui_all_notes_off_.store(false, std::memory_order_release);
+    latch_release_requested_.store(false, std::memory_order_release);
 }
 
 void Plugin::handle_all_notes_off() noexcept {
@@ -446,9 +485,11 @@ void Plugin::handle_all_notes_off() noexcept {
     const std::uint64_t now = frame_position_.load(std::memory_order_acquire);
     const std::uint64_t flash = key_flash_frames_.load(std::memory_order_acquire);
     for (int key = 0; key < 128; ++key) {
+        key_latched_[key].store(false, std::memory_order_release);
         if (key_active_[key].exchange(false, std::memory_order_acq_rel))
             key_flash_until_[key].store(now + flash, std::memory_order_release);
     }
+    latch_release_requested_.store(false, std::memory_order_release);
 }
 
 void Plugin::enqueue_gui_note(int key, bool on, int velocity) noexcept {
@@ -478,11 +519,9 @@ void Plugin::drain_gui_notes() noexcept {
             break;
         const GuiNoteEvent event = gui_note_queue_.events[tail % GuiNoteQueue::capacity];
         if (event.on) {
-            engine_.note_on(event.key, event.velocity, 0, -1);
-            set_key_state(event.key, true);
+            handle_engine_note_on(event.key, event.velocity, 0, -1);
         } else {
-            engine_.note_off(event.key, 0, -1);
-            set_key_state(event.key, false);
+            handle_engine_note_off(event.key, 0, -1);
         }
         gui_note_queue_.tail.store(tail + 1, std::memory_order_release);
     }
@@ -530,6 +569,7 @@ clap_process_status Plugin::process(const clap_process* process_data) noexcept {
     apply_pending_parameters();
     drain_parameter_queue(process_data->out_events);
     handle_transport(process_data->steady_time, process_data->frames_count);
+    process_latch_release();
     drain_gui_notes();
     clear_audio(*process_data);
 
@@ -919,6 +959,17 @@ double Plugin::keyboard_level(int key) const noexcept {
     if (flash == 0 || now >= until)
         return 0.0;
     return std::clamp(static_cast<double>(until - now) / static_cast<double>(flash), 0.0, 1.0);
+}
+
+bool Plugin::latch_enabled() const noexcept {
+    return latch_enabled_.load(std::memory_order_acquire);
+}
+
+void Plugin::set_latch_enabled(bool enabled) noexcept {
+    latch_enabled_.store(enabled, std::memory_order_release);
+    if (!enabled)
+        latch_release_requested_.store(true, std::memory_order_release);
+    notify_editor();
 }
 
 void Plugin::gui_note_on(int key, int velocity) noexcept {
