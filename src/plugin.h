@@ -88,6 +88,7 @@ private:
     std::atomic<double> release_ms_{param_default(ParamId::release_offset)};
     std::atomic<double> loop_mode_{param_default(ParamId::loop_mode)};
     std::atomic<double> panorama_{param_default(ParamId::panorama)};
+    std::atomic<double> volume_db_{param_default(ParamId::volume_db)};
     std::atomic<bool> parameters_dirty_{true};
 
     ParameterQueue parameter_queue_;

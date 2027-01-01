@@ -1,6 +1,6 @@
 # Anachronaut Player
 
-Anachronaut Player ist ein natives CLAP-Instrument für Windows 11 und REAPER 7. Die erste Version spielt SFZ-Instrumente mit WAV-Samples ab, unterstützt Round Robin und bietet große Attack-/Release-, Loop- und Panorama-Regler in einem schlichten dunklen Orange-Design.
+Anachronaut Player ist ein natives CLAP-Instrument für Windows 11 und REAPER 7. Die erste Version spielt SFZ-Instrumente mit WAV-Samples ab, unterstützt Round Robin und bietet große Attack-/Release-, Loop-, Panorama- und Volume-Regler in einem schlichten dunklen Orange-Design.
 
 **SF2 ist in dieser Version nicht enthalten.** Es handelt sich außerdem um einen bewusst begrenzten SFZ-Player, nicht um eine vollständige Implementierung jedes SFZ-Opcodes.
 
@@ -16,7 +16,7 @@ Anachronaut Player ist ein natives CLAP-Instrument für Windows 11 und REAPER 7.
 - Loops: `no_loop`, `one_shot`, `loop_continuous` und `loop_sustain`
 - Globaler Loop-Modus **Auto / Ein / Aus** für alle Samples
 - Bis zu 64 Stimmen und 64 unabhängige Round-Robin-Gruppen
-- Stereo-Audioausgabe mit globalem Panorama-/Balance-Regler, CLAP- und MIDI-Noten
+- Stereo-Audioausgabe mit globalem Panorama-/Balance- und Volume-Regler, CLAP- und MIDI-Noten
 - Attack- und Release-Offset in Millisekunden, auch während des Spielens veränderbar
 - Speichern des SFZ-Pfads und der Reglerwerte im REAPER-Projekt über CLAP-State
 - Skalierbare Win32-Oberfläche mit Dateidialog
@@ -31,7 +31,11 @@ Der **Loop-Modus** wirkt global auf alle geladenen Regionen:
 
 Bei **Ein** wird die Loop-Naht mit einer automatischen Equal-Power-Überblendung von etwa 10 ms weicher gemacht. Das Loop-Ende wird dabei in den Loop-Anfang überblendet. **Auto** behält das ursprüngliche SFZ-Loop-Verhalten ohne zusätzliche Überblendung. Bei Loops mit weniger als vier Sample-Frames wird die Überblendung zum Schutz übersprungen.
 
-Der **Panorama-Regler** reicht von 100 % links über **Mitte** bis 100 % rechts. Er arbeitet als Balance-Regler: In der Mitte bleiben beide Kanäle unverändert, nach links wird der rechte Kanal leiser und nach rechts der linke. Doppelklick setzt ihn auf Mitte. Loop-Modus und Panorama lassen sich wie die anderen Regler über CLAP automatisieren und werden zusammen mit dem SFZ-Pfad im REAPER-Projekt gespeichert. Projekt-Stände der vorherigen Version bleiben lesbar und verwenden dabei **Auto** und **Mitte**.
+Der **Panorama-Regler** reicht von 100 % links über **Mitte** bis 100 % rechts. Er arbeitet als Balance-Regler: In der Mitte bleiben beide Kanäle unverändert, nach links wird der rechte Kanal leiser und nach rechts der linke. Doppelklick setzt ihn auf Mitte.
+
+Der **Volume-Regler** reicht von **−60 bis +12 dB** und steht standardmäßig auf **0 dB**. Er wird erst nach der Summierung aller gleichzeitig spielenden Stimmen angewendet und senkt damit auch bei mehrstimmigem Spiel den gesamten Stereo-Ausgang. Doppelklick setzt ihn auf 0 dB, das Mausrad verändert ihn um 10 dB und mit Shift um 1 dB.
+
+Loop-Modus, Panorama und Volume lassen sich wie die anderen Regler über CLAP automatisieren und werden zusammen mit dem SFZ-Pfad im REAPER-Projekt gespeichert. Der aktuelle State verwendet **Version 3**. Projekt-Stände der Versionen 1 und 2 bleiben lesbar und verwenden für Volume standardmäßig **0 dB**.
 
 ## Unterstützte WAV-Formate
 
@@ -83,7 +87,7 @@ Beim ersten CMake-Lauf wird das CLAP SDK 1.2.2 automatisch heruntergeladen. Daf�
 cd /d K:\
 git clone https://github.com/acealive75/anachronaut-player.git
 cd /d K:\anachronaut-player
-git checkout vibe/loop-mode-53d9b8
+git checkout vibe/output-volume-53d9b8
 cmake -S . -B build -A x64
 cmake --build build --config Release --parallel
 ctest --test-dir build -C Release --output-on-failure
@@ -120,7 +124,7 @@ C:\Users\<dein-benutzername>\AppData\Local\Programs\Common\CLAP\anachronaut.clap
 
 ## Tests und Entwicklung
 
-Die Tests decken den SFZ-Parser, WAV-Formate und eingebettete WAV-Loops, Round Robin, Loops, Loop-Übersteuerung und Loop-Überblendung, Panorama, Hüllkurven, Stimmenbegrenzung, CLAP-Metadaten, MIDI-/CLAP-Noten, sample-genaue Verarbeitung, aktuelle und ältere Projekt-Stände sowie Parameter-Übertragung ab.
+Die Tests decken den SFZ-Parser, WAV-Formate und eingebettete WAV-Loops, Round Robin, Loops, Loop-Übersteuerung und Loop-Überblendung, Panorama, **Volume nach der polyphonen Summierung**, Hüllkurven, Stimmenbegrenzung, CLAP-Metadaten, MIDI-/CLAP-Noten, sample-genaue Verarbeitung, aktuelle und ältere Projekt-Stände sowie Parameter-Übertragung ab.
 
 Unter Linux ist die Oberfläche bewusst nur ein Stub; der Windows-Build enthält die echte Win32-Oberfläche. Die GitHub-Actions führen Builds und Tests mit MSVC unter Windows und mit GNU C++ unter Linux aus.
 

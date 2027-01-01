@@ -14,9 +14,10 @@
 namespace anachronaut {
 namespace {
 
-constexpr std::uint32_t state_version = 2;
+constexpr std::uint32_t state_version = 3;
 constexpr std::size_t state_header_v1_size = 28;
-constexpr std::size_t state_header_size = 44;
+constexpr std::size_t state_header_v2_size = 44;
+constexpr std::size_t state_header_size = 52;
 constexpr std::uint32_t max_state_path = 4096;
 
 bool valid_param(ParamId id) noexcept {
@@ -103,6 +104,18 @@ bool read_all(const clap_istream* stream, void* data, std::uint64_t size) noexce
     return true;
 }
 
+template <typename T>
+void scale_frames(T* left, T* right, std::size_t frames, double gain) noexcept {
+    if (gain == 1.0)
+        return;
+    for (std::size_t index = 0; index < frames; ++index) {
+        if (left != nullptr)
+            left[index] = static_cast<T>(left[index] * gain);
+        if (right != nullptr)
+            right[index] = static_cast<T>(right[index] * gain);
+    }
+}
+
 const char* descriptor_features[] = {
     CLAP_PLUGIN_FEATURE_INSTRUMENT,
     CLAP_PLUGIN_FEATURE_SYNTHESIZER,
@@ -118,7 +131,7 @@ const clap_plugin_descriptor plugin_descriptor = {
     "",
     "",
     "0.1.0",
-    "SFZ-Sampler mit Round Robin, Loop-Modus und Panorama",
+    "SFZ-Sampler mit Round Robin, Loop-Modus, Panorama und Volume",
     descriptor_features
 };
 
@@ -308,16 +321,20 @@ void Plugin::render_segment(const clap_process& process_data, std::uint32_t star
         engine_.render_add_float(nullptr, nullptr, frames);
         return;
     }
+    const double output_gain = std::pow(10.0,
+        volume_db_.load(std::memory_order_acquire) / 20.0);
     if (buffer.data32 != nullptr && buffer.data32[0] != nullptr) {
         float* left = buffer.data32[0] + start;
         float* right = buffer.channel_count > 1 && buffer.data32[1] != nullptr
             ? buffer.data32[1] + start : nullptr;
         engine_.render_add_float(left, right, frames);
+        scale_frames(left, right, frames, output_gain);
     } else if (buffer.data64 != nullptr && buffer.data64[0] != nullptr) {
         double* left = buffer.data64[0] + start;
         double* right = buffer.channel_count > 1 && buffer.data64[1] != nullptr
             ? buffer.data64[1] + start : nullptr;
         engine_.render_add_double(left, right, frames);
+        scale_frames(left, right, frames, output_gain);
     } else {
         engine_.render_add_float(nullptr, nullptr, frames);
     }
@@ -469,6 +486,8 @@ double Plugin::parameter_value(ParamId id) const noexcept {
             return loop_mode_.load(std::memory_order_acquire);
         case ParamId::panorama:
             return panorama_.load(std::memory_order_acquire);
+        case ParamId::volume_db:
+            return volume_db_.load(std::memory_order_acquire);
     }
     return 0.0;
 }
@@ -489,6 +508,9 @@ void Plugin::apply_parameter(ParamId id, double value) noexcept {
             break;
         case ParamId::panorama:
             panorama_.store(value, std::memory_order_release);
+            break;
+        case ParamId::volume_db:
+            volume_db_.store(value, std::memory_order_release);
             break;
     }
     parameters_dirty_.store(true, std::memory_order_release);
@@ -532,6 +554,9 @@ void Plugin::set_parameter_from_gui(ParamId id, double value) noexcept {
             break;
         case ParamId::panorama:
             panorama_.store(value, std::memory_order_release);
+            break;
+        case ParamId::volume_db:
+            volume_db_.store(value, std::memory_order_release);
             break;
     }
     parameters_dirty_.store(true, std::memory_order_release);
@@ -822,6 +847,10 @@ bool Plugin::params_value_to_text_entry(const clap_plugin* plugin, clap_id id, d
         }
         return true;
     }
+    if (param == ParamId::volume_db) {
+        std::snprintf(out, capacity, "%.1f dB", value);
+        return true;
+    }
     if (param == ParamId::panorama) {
         const int displayed = static_cast<int>(std::lround(value));
         if (displayed == 0)
@@ -879,8 +908,12 @@ bool Plugin::params_text_to_value_entry(const clap_plugin* plugin, clap_id id,
         return false;
     while (*end == ' ' || *end == '\t')
         ++end;
-    if (param != ParamId::loop_mode && param != ParamId::panorama &&
+    if ((param == ParamId::attack_offset || param == ParamId::release_offset) &&
         std::strncmp(end, "ms", 2) == 0)
+        end += 2;
+    if (param == ParamId::volume_db &&
+        (std::strncmp(end, "dB", 2) == 0 || std::strncmp(end, "db", 2) == 0 ||
+         std::strncmp(end, "DB", 2) == 0 || std::strncmp(end, "Db", 2) == 0))
         end += 2;
     while (*end == ' ' || *end == '\t')
         ++end;
@@ -978,6 +1011,7 @@ bool Plugin::state_save_entry(const clap_plugin* plugin, const clap_ostream* str
         const double release = self->parameter_value(ParamId::release_offset);
         const double loop = self->parameter_value(ParamId::loop_mode);
         const double panorama = self->parameter_value(ParamId::panorama);
+        const double volume = self->parameter_value(ParamId::volume_db);
         std::uint64_t bits = 0;
         static_assert(sizeof(bits) == sizeof(attack), "unexpected double size");
         std::memcpy(&bits, &attack, sizeof(bits));
@@ -987,6 +1021,8 @@ bool Plugin::state_save_entry(const clap_plugin* plugin, const clap_ostream* str
         std::memcpy(&bits, &loop, sizeof(bits));
         append_u64(data, bits);
         std::memcpy(&bits, &panorama, sizeof(bits));
+        append_u64(data, bits);
+        std::memcpy(&bits, &volume, sizeof(bits));
         append_u64(data, bits);
         append_u32(data, static_cast<std::uint32_t>(path.size()));
         data.insert(data.end(), path.begin(), path.end());
@@ -1009,6 +1045,8 @@ bool Plugin::state_load_entry(const clap_plugin* plugin, const clap_istream* str
         std::size_t header_size = 0;
         if (version == 1)
             header_size = state_header_v1_size;
+        else if (version == 2)
+            header_size = state_header_v2_size;
         else if (version == state_version)
             header_size = state_header_size;
         else
@@ -1020,16 +1058,25 @@ bool Plugin::state_load_entry(const clap_plugin* plugin, const clap_istream* str
         double release = 0.0;
         double loop = param_default(ParamId::loop_mode);
         double panorama = param_default(ParamId::panorama);
+        double volume = param_default(ParamId::volume_db);
         std::memcpy(&attack, &bits, sizeof(attack));
         bits = read_u64(header.data() + 16);
         std::memcpy(&release, &bits, sizeof(release));
-        std::uint32_t path_size = read_u32(header.data() + 24);
-        if (version == state_version) {
+        std::uint32_t path_size = 0;
+        if (version == 1) {
+            path_size = read_u32(header.data() + 24);
+        } else {
             bits = read_u64(header.data() + 24);
             std::memcpy(&loop, &bits, sizeof(loop));
             bits = read_u64(header.data() + 32);
             std::memcpy(&panorama, &bits, sizeof(panorama));
-            path_size = read_u32(header.data() + 40);
+            if (version == 2) {
+                path_size = read_u32(header.data() + 40);
+            } else {
+                bits = read_u64(header.data() + 40);
+                std::memcpy(&volume, &bits, sizeof(volume));
+                path_size = read_u32(header.data() + 48);
+            }
         }
         if (path_size > max_state_path)
             return false;
@@ -1042,6 +1089,7 @@ bool Plugin::state_load_entry(const clap_plugin* plugin, const clap_istream* str
         self->release_ms_.store(coerce_param(ParamId::release_offset, release), std::memory_order_release);
         self->loop_mode_.store(coerce_param(ParamId::loop_mode, loop), std::memory_order_release);
         self->panorama_.store(coerce_param(ParamId::panorama, panorama), std::memory_order_release);
+        self->volume_db_.store(coerce_param(ParamId::volume_db, volume), std::memory_order_release);
         self->parameters_dirty_.store(true, std::memory_order_release);
         if (!path.empty() && !self->load_sfz_file(path))
             return false;

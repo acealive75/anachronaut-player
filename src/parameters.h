@@ -10,10 +10,11 @@ enum class ParamId : std::uint32_t {
     attack_offset = 1,
     release_offset = 2,
     loop_mode = 3,
-    panorama = 4
+    panorama = 4,
+    volume_db = 5
 };
 
-constexpr std::uint32_t param_count = 4;
+constexpr std::uint32_t param_count = 5;
 
 constexpr int param_index(ParamId id) noexcept {
     switch (id) {
@@ -21,6 +22,7 @@ constexpr int param_index(ParamId id) noexcept {
         case ParamId::release_offset: return 1;
         case ParamId::loop_mode: return 2;
         case ParamId::panorama: return 3;
+        case ParamId::volume_db: return 4;
     }
     return -1;
 }
@@ -31,12 +33,15 @@ constexpr ParamId param_id_from_index(std::uint32_t index) noexcept {
         case 1: return ParamId::release_offset;
         case 2: return ParamId::loop_mode;
         case 3: return ParamId::panorama;
+        case 4: return ParamId::volume_db;
         default: return ParamId::attack_offset;
     }
 }
 
 constexpr double param_min(ParamId id) noexcept {
-    return id == ParamId::panorama ? -100.0 : 0.0;
+    if (id == ParamId::panorama)
+        return -100.0;
+    return id == ParamId::volume_db ? -60.0 : 0.0;
 }
 
 constexpr double param_max(ParamId id) noexcept {
@@ -45,6 +50,7 @@ constexpr double param_max(ParamId id) noexcept {
         case ParamId::release_offset: return 5000.0;
         case ParamId::loop_mode: return 2.0;
         case ParamId::panorama: return 100.0;
+        case ParamId::volume_db: return 12.0;
     }
     return 0.0;
 }
@@ -59,6 +65,7 @@ constexpr const char* param_name(ParamId id) noexcept {
         case ParamId::release_offset: return "Release +";
         case ParamId::loop_mode: return "Loop-Modus";
         case ParamId::panorama: return "Panorama";
+        case ParamId::volume_db: return "Volume";
     }
     return "";
 }
@@ -71,6 +78,7 @@ constexpr const char* param_module(ParamId id) noexcept {
         case ParamId::loop_mode:
             return "Samples";
         case ParamId::panorama:
+        case ParamId::volume_db:
             return "Ausgang";
     }
     return "";

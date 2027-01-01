@@ -22,7 +22,7 @@ constexpr wchar_t window_class_name[] = L"AnachronautPlayerWindow";
 constexpr UINT_PTR refresh_timer_id = 1;
 constexpr double track_x = 300.0;
 constexpr double track_width = 440.0;
-constexpr double row_y[3] = {214.0, 334.0, 526.0};
+constexpr double row_y[4] = {214.0, 334.0, 526.0, 626.0};
 constexpr double track_height = 54.0;
 constexpr double loop_x = track_x;
 constexpr double loop_y = 436.0;
@@ -221,7 +221,9 @@ private:
             return ParamId::attack_offset;
         if (row == 1)
             return ParamId::release_offset;
-        return ParamId::panorama;
+        if (row == 2)
+            return ParamId::panorama;
+        return ParamId::volume_db;
     }
 
     void update_size_from_scale() noexcept {
@@ -286,9 +288,11 @@ private:
         GetClientRect(hwnd_, &client);
         const Layout layout(client);
         const POINT point = layout.point(client_point);
-        for (int row = 0; row < 3; ++row) {
+        for (int row = 0; row < 4; ++row) {
+            const double padding = row == 3 ? 12.0 : 20.0;
             if (point.x >= track_x - 24 && point.x <= track_x + track_width + 24 &&
-                point.y >= row_y[row] - 20 && point.y <= row_y[row] + track_height + 20)
+                point.y >= row_y[row] - padding &&
+                point.y <= row_y[row] + track_height + padding)
                 return row;
         }
         return -1;
@@ -326,7 +330,7 @@ private:
     }
 
     void set_row_value(int row, double value) noexcept {
-        if (row < 0 || row > 2)
+        if (row < 0 || row > 3)
             return;
         const ParamId id = row_param(row);
         delegate_.set_parameter_from_gui(id, coerce_param(id, value));
@@ -394,8 +398,9 @@ private:
         draw_row(dc, layout, 1, L"Release +", L"ms");
         draw_loop_control(dc, layout);
         draw_row(dc, layout, 2, L"Panorama", L"%");
+        draw_row(dc, layout, 3, L"Volume", L"dB");
         draw_text(dc, layout, "Ziehen: ändern     Doppelklick: 0 / Mitte     Mausrad: ±10     Shift: ±1",
-                  layout.rect(32, 672, 928, 702), 16, RGB(135, 135, 145), false, DT_LEFT);
+                  layout.rect(32, 696, 928, 718), 13, RGB(135, 135, 145), false, DT_LEFT);
 
         BitBlt(window_dc, 0, 0, width, height, dc, 0, 0, SRCCOPY);
         SelectObject(dc, old_bitmap);
@@ -469,7 +474,9 @@ private:
             DeleteObject(marker_brush);
         }
         wchar_t value_text[64]{};
-        if (id == ParamId::panorama) {
+        if (id == ParamId::volume_db) {
+            std::swprintf(value_text, 64, L"%.1f dB", value);
+        } else if (id == ParamId::panorama) {
             const int displayed = static_cast<int>(std::lround(value));
             if (displayed == 0)
                 std::swprintf(value_text, 64, L"Mitte");
