@@ -258,7 +258,7 @@ void test_factory_and_metadata() {
     require(std::string(descriptor->name) + " (" + descriptor->vendor + ")" ==
             "Anachronaut SFZ Player (Andreas Kleinwächter)",
         "composed display name contains the vendor exactly once");
-    require(editor_base_width == 960 && editor_base_height == 620,
+    require(editor_base_width == 840 && editor_base_height == 620,
         "compact editor base size");
 
     HostContext context;

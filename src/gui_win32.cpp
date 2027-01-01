@@ -21,7 +21,7 @@ namespace {
 constexpr wchar_t window_class_name[] = L"AnachronautPlayerWindow";
 constexpr UINT_PTR refresh_timer_id = 1;
 constexpr double track_x = 190.0;
-constexpr double track_width = 495.0;
+constexpr double track_width = 430.0;
 constexpr double row_y[4] = {150.0, 214.0, 342.0, 406.0};
 constexpr double track_height = 42.0;
 constexpr double loop_x = track_x;
@@ -32,13 +32,13 @@ constexpr double loop_gap = 6.0;
 constexpr double loop_button_width = (loop_width - 2.0 * loop_gap) / 3.0;
 constexpr double keyboard_x = 32.0;
 constexpr double keyboard_y = 500.0;
-constexpr double keyboard_width = 896.0;
+constexpr double keyboard_width = 776.0;
 constexpr double keyboard_height = 96.0;
 constexpr double keyboard_black_width_ratio = 0.6;
 constexpr double keyboard_black_height_ratio = 0.63;
 constexpr int keyboard_first_key = 21;
-constexpr int keyboard_last_key = 108;
-constexpr int keyboard_white_keys = 52;
+constexpr int keyboard_last_key = 96;
+constexpr int keyboard_white_keys = 45;
 constexpr int meter_segments = 24;
 
 HINSTANCE module_handle = nullptr;
@@ -492,9 +492,9 @@ private:
         draw_text(dc, layout, "SFZ LADEN …", layout.rect(46, 70, 266, 122),
                   20, RGB(255, 220, 170), true, DT_CENTER);
 
-        draw_text(dc, layout, delegate_.loaded_name(), layout.rect(310, 68, 928, 100),
-                  22, RGB(230, 230, 234), true, DT_LEFT);
-        draw_text(dc, layout, delegate_.status_text(), layout.rect(310, 100, 928, 130),
+        draw_text(dc, layout, delegate_.loaded_name(), layout.rect(310, 68, 808, 100),
+                  20, RGB(230, 230, 234), true, DT_LEFT);
+        draw_text(dc, layout, delegate_.status_text(), layout.rect(310, 100, 808, 130),
                   14, RGB(150, 150, 160), false, DT_LEFT);
 
         draw_row(dc, layout, 0, L"Attack +", L"ms");
@@ -503,9 +503,9 @@ private:
         draw_row(dc, layout, 2, L"Panorama", L"%");
         draw_row(dc, layout, 3, L"Volume", L"dB");
         draw_text(dc, layout, "Regler: Ziehen · Doppelklick: Standard · Mausrad: ±10 · Shift: ±1",
-                  layout.rect(32, 460, 928, 474), 10, RGB(135, 135, 145), false, DT_LEFT);
+                  layout.rect(32, 460, 808, 474), 10, RGB(135, 135, 145), false, DT_LEFT);
         draw_text(dc, layout, "Klaviatur: Klicken oder Glissando · MIDI-Eingang wird angezeigt",
-                  layout.rect(32, 476, 928, 490), 10, RGB(135, 135, 145), false, DT_LEFT);
+                  layout.rect(32, 476, 808, 490), 10, RGB(135, 135, 145), false, DT_LEFT);
         draw_keyboard(dc, layout);
 
         BitBlt(window_dc, 0, 0, width, height, dc, 0, 0, SRCCOPY);
@@ -517,7 +517,7 @@ private:
 
     void draw_loop_control(HDC dc, const Layout& layout) noexcept {
         draw_wide_text(dc, layout, L"Loop-Modus", layout.rect(32, loop_y - 4, 170, loop_y + loop_height),
-                       22, RGB(225, 225, 230), true, DT_LEFT);
+                       20, RGB(225, 225, 230), true, DT_LEFT);
         const wchar_t* labels[3] = {L"Auto", L"Ein", L"Aus"};
         const wchar_t* descriptions[3] = {L"SFZ-Vorgabe", L"Immer loopen", L"Nie loopen"};
         const int selected = static_cast<int>(std::lround(
@@ -538,8 +538,8 @@ private:
         }
         if (selected >= 0 && selected < 3) {
             draw_wide_text(dc, layout, descriptions[selected],
-                layout.rect(750, loop_y - 4, 928, loop_y + loop_height),
-                22, RGB(255, 183, 77), true, DT_RIGHT);
+                layout.rect(630, loop_y - 4, 808, loop_y + loop_height),
+                20, RGB(255, 183, 77), true, DT_RIGHT);
         }
     }
 
@@ -549,9 +549,9 @@ private:
         const double value = delegate_.parameter_value(id);
         const double y = row_y[row];
         const bool with_meter = id == ParamId::volume_db;
-        const double fader_height = with_meter ? track_height - 18.0 : track_height * 0.9;
+        const double fader_height = with_meter ? track_height - 18.0 : track_height * 0.81;
         draw_wide_text(dc, layout, label, layout.rect(32, y - 4, 170, y + track_height + 4),
-                       22, RGB(225, 225, 230), true, DT_LEFT);
+                       20, RGB(225, 225, 230), true, DT_LEFT);
         RECT track = layout.rect(track_x, y + 4, track_x + track_width, y + 4 + fader_height);
         HBRUSH track_brush = CreateSolidBrush(RGB(38, 38, 44));
         FillRect(dc, &track, track_brush);
@@ -603,8 +603,8 @@ private:
         } else {
             std::swprintf(value_text, 64, L"%.0f %ls", value, unit);
         }
-        draw_wide_text(dc, layout, value_text, layout.rect(770, y - 4, 928, y + track_height + 4),
-                       id == ParamId::panorama ? 20 : 22, RGB(255, 183, 77), true, DT_RIGHT);
+        draw_wide_text(dc, layout, value_text, layout.rect(650, y - 4, 808, y + track_height + 4),
+                       20, RGB(255, 183, 77), true, DT_RIGHT);
     }
 
     void draw_output_meter(HDC dc, const Layout& layout, double top, double bottom,
