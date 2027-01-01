@@ -25,6 +25,8 @@ public:
     virtual double keyboard_level(int key) const noexcept = 0;
     virtual void gui_note_on(int key, int velocity) noexcept = 0;
     virtual void gui_note_off(int key) noexcept = 0;
+    virtual bool latch_enabled() const noexcept = 0;
+    virtual void set_latch_enabled(bool enabled) noexcept = 0;
 };
 
 class Editor {

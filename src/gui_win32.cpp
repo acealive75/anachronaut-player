@@ -31,6 +31,10 @@ constexpr double loop_width = track_width;
 constexpr double loop_height = standard_fader_height;
 constexpr double loop_gap = 6.0;
 constexpr double loop_button_width = (loop_width - 2.0 * loop_gap) / 3.0;
+constexpr double latch_x = 608.0;
+constexpr double latch_y = 92.0;
+constexpr double latch_right = 808.0;
+constexpr double latch_bottom = 126.0;
 constexpr double panel_frame_left = 24.0;
 constexpr double panel_frame_right = 816.0;
 constexpr double header_frame_top = 6.0;
@@ -359,6 +363,15 @@ private:
         return point.x >= 32 && point.x <= 280 && point.y >= 14 && point.y <= 66;
     }
 
+    bool hit_latch_button(POINT client_point) const noexcept {
+        RECT client{};
+        GetClientRect(hwnd_, &client);
+        const Layout layout(client);
+        const POINT point = layout.point(client_point);
+        return point.x >= latch_x && point.x <= latch_right &&
+            point.y >= latch_y && point.y <= latch_bottom;
+    }
+
     int hit_loop_button(POINT client_point) const noexcept {
         RECT client{};
         GetClientRect(hwnd_, &client);
@@ -474,6 +487,19 @@ private:
         frame_rect(dc, frame, RGB(70, 70, 78), layout.length(1));
     }
 
+    void draw_latch_button(HDC dc, const Layout& layout) noexcept {
+        const bool enabled = delegate_.latch_enabled();
+        RECT rect = layout.rect(latch_x, latch_y, latch_right, latch_bottom);
+        HBRUSH brush = CreateSolidBrush(enabled ? RGB(184, 115, 36) :
+            hover_latch_ ? RGB(72, 48, 25) : RGB(38, 38, 44));
+        FillRect(dc, &rect, brush);
+        DeleteObject(brush);
+        frame_rect(dc, rect, enabled || hover_latch_ ? RGB(255, 183, 77) : RGB(70, 70, 78),
+            layout.length(enabled ? 2 : 1));
+        draw_text(dc, layout, enabled ? "LATCH: EIN" : "LATCH: AUS", rect, 14,
+            enabled ? RGB(255, 220, 170) : RGB(180, 180, 190), true, DT_CENTER);
+    }
+
     void paint() noexcept {
         PAINTSTRUCT paint_struct{};
         HDC window_dc = BeginPaint(hwnd_, &paint_struct);
@@ -499,6 +525,7 @@ private:
                   30, RGB(170, 170, 178), true, DT_RIGHT);
         draw_text(dc, layout, "SFZ Player", layout.rect(608, 54, 808, 82),
                   16, RGB(255, 183, 77), true, DT_RIGHT);
+        draw_latch_button(dc, layout);
 
         RECT load_rect = layout.rect(32, 14, 280, 66);
         HBRUSH load_brush = CreateSolidBrush(hover_load_ ? RGB(184, 115, 36) : RGB(72, 48, 25));
@@ -785,6 +812,7 @@ public:
                 } else {
                     self->hover_row_ = self->hit_row(point);
                     self->hover_load_ = self->hit_load_button(point);
+                    self->hover_latch_ = self->hit_latch_button(point);
                     self->hover_loop_ = self->hit_loop_button(point);
                     self->hover_key_ = self->hit_keyboard(point);
                     self->refresh();
@@ -804,6 +832,11 @@ public:
                     return 0;
                 }
                 self->hover_key_ = -1;
+                if (self->hit_latch_button(point)) {
+                    self->delegate_.set_latch_enabled(!self->delegate_.latch_enabled());
+                    self->refresh();
+                    return 0;
+                }
                 if (self->hit_load_button(point)) {
                     self->open_file_dialog();
                     return 0;
@@ -903,6 +936,7 @@ private:
     int hover_key_ = -1;
     int keyboard_mouse_key_ = -1;
     bool hover_load_ = false;
+    bool hover_latch_ = false;
     int drag_start_x_ = 0;
     double drag_start_value_ = 0.0;
 };
