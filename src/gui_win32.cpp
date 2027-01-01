@@ -479,8 +479,10 @@ private:
         FillRect(dc, &client, background);
         DeleteObject(background);
 
-        draw_text(dc, layout, "ANACHRONAUT PLAYER", layout.rect(32, 14, 700, 52),
+        draw_text(dc, layout, "ANACHRONAUT", layout.rect(32, 14, 292, 52),
                   28, RGB(170, 170, 178), true, DT_LEFT);
+        draw_text(dc, layout, "SFZ Player", layout.rect(296, 14, 520, 52),
+                  14, RGB(255, 183, 77), true, DT_LEFT);
 
         RECT load_rect = layout.rect(32, 70, 280, 122);
         HBRUSH load_brush = CreateSolidBrush(hover_load_ ? RGB(184, 115, 36) : RGB(72, 48, 25));
@@ -491,7 +493,7 @@ private:
                   20, RGB(255, 220, 170), true, DT_CENTER);
 
         draw_text(dc, layout, delegate_.loaded_name(), layout.rect(310, 68, 928, 100),
-                  24, RGB(230, 230, 234), true, DT_LEFT);
+                  22, RGB(230, 230, 234), true, DT_LEFT);
         draw_text(dc, layout, delegate_.status_text(), layout.rect(310, 100, 928, 130),
                   14, RGB(150, 150, 160), false, DT_LEFT);
 
@@ -515,7 +517,7 @@ private:
 
     void draw_loop_control(HDC dc, const Layout& layout) noexcept {
         draw_wide_text(dc, layout, L"Loop-Modus", layout.rect(32, loop_y - 4, 270, loop_y + loop_height),
-                       23, RGB(225, 225, 230), true, DT_LEFT);
+                       22, RGB(225, 225, 230), true, DT_LEFT);
         const wchar_t* labels[3] = {L"Auto", L"Ein", L"Aus"};
         const wchar_t* descriptions[3] = {L"SFZ-Vorgabe", L"Immer loopen", L"Nie loopen"};
         const int selected = static_cast<int>(std::lround(
@@ -549,7 +551,7 @@ private:
         const bool with_meter = id == ParamId::volume_db;
         const double fader_height = track_height - (with_meter ? 18.0 : 0.0);
         draw_wide_text(dc, layout, label, layout.rect(32, y - 4, 270, y + track_height + 4),
-                       23, RGB(225, 225, 230), true, DT_LEFT);
+                       22, RGB(225, 225, 230), true, DT_LEFT);
         RECT track = layout.rect(track_x, y + 4, track_x + track_width, y + 4 + fader_height);
         HBRUSH track_brush = CreateSolidBrush(RGB(38, 38, 44));
         FillRect(dc, &track, track_brush);
@@ -585,7 +587,7 @@ private:
             draw_output_meter(dc, layout, meter_top, meter_bottom, delegate_.output_level());
             draw_wide_text(dc, layout, L"OUT",
                 layout.rect(track_x + track_width + 2, meter_top, 768, meter_bottom),
-                7, RGB(255, 183, 77), true, DT_CENTER);
+                8, RGB(255, 183, 77), true, DT_CENTER);
         }
         wchar_t value_text[64]{};
         if (id == ParamId::volume_db) {
