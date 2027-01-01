@@ -22,12 +22,13 @@ constexpr wchar_t window_class_name[] = L"AnachronautPlayerWindow";
 constexpr UINT_PTR refresh_timer_id = 1;
 constexpr double track_x = 190.0;
 constexpr double track_width = 430.0;
-constexpr double row_y[4] = {150.0, 214.0, 342.0, 406.0};
+constexpr double row_y[4] = {160.0, 216.0, 328.0, 384.0};
 constexpr double track_height = 42.0;
+constexpr double standard_fader_height = track_height * 0.81;
 constexpr double loop_x = track_x;
-constexpr double loop_y = 278.0;
+constexpr double loop_y = 272.0;
 constexpr double loop_width = track_width;
-constexpr double loop_height = 44.0;
+constexpr double loop_height = standard_fader_height;
 constexpr double loop_gap = 6.0;
 constexpr double loop_button_width = (loop_width - 2.0 * loop_gap) / 3.0;
 constexpr double keyboard_x = 32.0;
@@ -331,7 +332,7 @@ private:
         const Layout layout(client);
         const POINT point = layout.point(client_point);
         for (int row = 0; row < 4; ++row) {
-            const double padding = row == 3 ? 8.0 : 10.0;
+            const double padding = 6.0;
             const double bottom = row == 3
                 ? row_y[row] + 4.0 + track_height - 16.0
                 : row_y[row] + track_height + padding;
@@ -479,10 +480,10 @@ private:
         FillRect(dc, &client, background);
         DeleteObject(background);
 
-        draw_text(dc, layout, "ANACHRONAUT", layout.rect(32, 14, 292, 52),
-                  28, RGB(170, 170, 178), true, DT_LEFT);
-        draw_text(dc, layout, "SFZ Player", layout.rect(296, 14, 520, 52),
-                  14, RGB(255, 183, 77), true, DT_LEFT);
+        draw_text(dc, layout, "ANACHRONAUT", layout.rect(32, 14, 280, 52),
+                  30, RGB(170, 170, 178), true, DT_LEFT);
+        draw_text(dc, layout, "SFZ Player", layout.rect(284, 14, 520, 52),
+                  16, RGB(255, 183, 77), true, DT_LEFT);
 
         RECT load_rect = layout.rect(32, 70, 280, 122);
         HBRUSH load_brush = CreateSolidBrush(hover_load_ ? RGB(184, 115, 36) : RGB(72, 48, 25));
@@ -549,7 +550,7 @@ private:
         const double value = delegate_.parameter_value(id);
         const double y = row_y[row];
         const bool with_meter = id == ParamId::volume_db;
-        const double fader_height = with_meter ? track_height - 18.0 : track_height * 0.81;
+        const double fader_height = with_meter ? track_height - 18.0 : standard_fader_height;
         draw_wide_text(dc, layout, label, layout.rect(32, y - 4, 170, y + track_height + 4),
                        20, RGB(225, 225, 230), true, DT_LEFT);
         RECT track = layout.rect(track_x, y + 4, track_x + track_width, y + 4 + fader_height);
