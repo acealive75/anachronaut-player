@@ -15,6 +15,9 @@ struct Sample {
     std::uint32_t channels = 1;
     std::vector<float> left;
     std::vector<float> right;
+    bool has_embedded_loop = false;
+    std::size_t embedded_loop_start = 0;
+    std::size_t embedded_loop_end_exclusive = 0;
 
     [[nodiscard]] std::size_t frames() const noexcept {
         return left.size();

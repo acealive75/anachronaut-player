@@ -25,6 +25,14 @@ void check(bool condition, const char* message) {
     }
 }
 
+void check_output(const std::vector<float>& actual, const std::vector<float>& expected,
+                  const char* message) {
+    bool matches = actual.size() == expected.size();
+    for (std::size_t i = 0; matches && i < actual.size(); ++i)
+        matches = std::abs(actual[i] - expected[i]) < 0.0001f;
+    check(matches, message);
+}
+
 void write_u16(std::ofstream& output, std::uint16_t value) {
     const char bytes[] = {static_cast<char>(value & 0xff), static_cast<char>(value >> 8)};
     output.write(bytes, 2);
@@ -62,6 +70,34 @@ void write_wav(const std::filesystem::path& path, const std::vector<float>& left
             write_u16(output, static_cast<std::uint16_t>(other));
         }
     }
+}
+
+void set_vector_u32(std::vector<std::uint8_t>& data, std::size_t offset, std::uint32_t value) {
+    for (int index = 0; index < 4; ++index)
+        data[offset + index] = static_cast<std::uint8_t>(value >> (index * 8));
+}
+
+void append_vector_u32(std::vector<std::uint8_t>& data, std::uint32_t value) {
+    for (int shift = 0; shift < 32; shift += 8)
+        data.push_back(static_cast<std::uint8_t>(value >> shift));
+}
+
+void add_embedded_loop(const std::filesystem::path& path, std::uint32_t start, std::uint32_t end) {
+    std::ifstream input(path, std::ios::binary);
+    std::vector<std::uint8_t> data(std::filesystem::file_size(path));
+    input.read(reinterpret_cast<char*>(data.data()), static_cast<std::streamsize>(data.size()));
+    std::vector<std::uint8_t> payload(60, 0);
+    set_vector_u32(payload, 28, 1);
+    set_vector_u32(payload, 40, 0);
+    set_vector_u32(payload, 44, start);
+    set_vector_u32(payload, 48, end);
+    std::vector<std::uint8_t> chunk{'s', 'm', 'p', 'l'};
+    append_vector_u32(chunk, static_cast<std::uint32_t>(payload.size()));
+    chunk.insert(chunk.end(), payload.begin(), payload.end());
+    data.insert(data.begin() + 12, chunk.begin(), chunk.end());
+    set_vector_u32(data, 4, static_cast<std::uint32_t>(data.size() - 8));
+    std::ofstream output(path, std::ios::binary | std::ios::trunc);
+    output.write(reinterpret_cast<const char*>(data.data()), static_cast<std::streamsize>(data.size()));
 }
 
 void write_text(const std::filesystem::path& path, const std::string& text) {
@@ -156,6 +192,67 @@ void test_wav_and_sfz() {
     write_text(directory / "broken.sfz", "<region> sample=missing.wav\n");
     const auto broken = load_sfz(directory / "broken.sfz");
     check(!broken.ok() && !broken.error.empty(), "missing samples produce a useful load error");
+    std::filesystem::remove_all(directory);
+}
+
+void test_embedded_wav_loops() {
+    const auto directory = std::filesystem::temp_directory_path() / "anachronaut-player-tests";
+    std::filesystem::remove_all(directory);
+    std::filesystem::create_directories(directory);
+    const auto wav_path = directory / "loop.wav";
+    write_wav(wav_path, std::vector<float>(16, 0.25f), {});
+    add_embedded_loop(wav_path, 4, 11);
+
+    write_text(directory / "embedded.sfz", "<region> sample=loop.wav key=60\n");
+    const auto loaded = load_sfz(directory / "embedded.sfz");
+    check(loaded.ok() && loaded.instrument->regions.size() == 1,
+        "SFZ with an embedded WAV loop loads");
+    if (loaded.ok() && !loaded.instrument->regions.empty()) {
+        const auto& region = loaded.instrument->regions[0];
+        check(region.loop_mode == LoopMode::loop_continuous && region.loop_start == 4 &&
+            region.loop_end == 12,
+            "Auto adopts the embedded WAV loop when SFZ loop opcodes are missing");
+        SamplerEngine engine;
+        engine.set_sample_rate(48000);
+        engine.set_instrument(loaded.instrument.get());
+        engine.note_on(60, 127, 0, 1);
+        std::vector<float> output(14, 0.0f);
+        engine.render_add_float(output.data(), nullptr, output.size());
+        check(engine.active_voices() == 1 && std::abs(engine.voice_info(0).position - 6.0) < 0.0001,
+            "embedded WAV loop wraps during Auto playback");
+
+        engine.set_loop_override(LoopOverride::disabled);
+        engine.set_instrument(loaded.instrument.get());
+        engine.note_on(60, 127, 0, 2);
+        std::fill(output.begin(), output.end(), 0.0f);
+        engine.render_add_float(output.data(), nullptr, output.size());
+        check(std::abs(engine.voice_info(0).position - 14.0) < 0.0001,
+            "Aus overrides an embedded WAV loop");
+    }
+
+    write_text(directory / "explicit-off.sfz",
+        "<region> sample=loop.wav key=60 loop_mode=no_loop\n");
+    const auto explicit_off = load_sfz(directory / "explicit-off.sfz");
+    check(explicit_off.ok() && explicit_off.instrument->regions[0].loop_mode == LoopMode::no_loop,
+        "explicit SFZ no_loop overrides embedded WAV metadata");
+
+    write_text(directory / "explicit-points.sfz",
+        "<region> sample=loop.wav key=60 loop_mode=loop_sustain loop_start=2 loop_end=5\n");
+    const auto explicit_points = load_sfz(directory / "explicit-points.sfz");
+    check(explicit_points.ok() &&
+        explicit_points.instrument->regions[0].loop_mode == LoopMode::loop_sustain &&
+        explicit_points.instrument->regions[0].loop_start == 2 &&
+        explicit_points.instrument->regions[0].loop_end == 6,
+        "explicit SFZ mode and loop points override embedded WAV metadata");
+
+    write_text(directory / "partial-points.sfz",
+        "<region> sample=loop.wav key=60 loop_start=2\n");
+    const auto partial_points = load_sfz(directory / "partial-points.sfz");
+    check(partial_points.ok() &&
+        partial_points.instrument->regions[0].loop_mode == LoopMode::loop_continuous &&
+        partial_points.instrument->regions[0].loop_start == 2 &&
+        partial_points.instrument->regions[0].loop_end == 12,
+        "missing SFZ loop values inherit the remaining embedded WAV values");
     std::filesystem::remove_all(directory);
 }
 
@@ -375,15 +472,174 @@ void test_loop_and_voice_limit() {
         "voice pool remains bounded and steals oldest voices");
 }
 
+void test_loop_override_and_panorama() {
+    auto sample = make_sample(std::vector<float>{1.0f, 2.0f, 3.0f, 4.0f}, 4);
+    auto instrument = make_instrument(sample);
+    SamplerEngine engine;
+    engine.set_sample_rate(4);
+    engine.set_instrument(instrument.get());
+    engine.note_on(60, 127, 0, 1);
+    std::vector<float> left(6, 0.0f);
+    std::vector<float> right(6, 0.0f);
+    engine.render_add_float(left.data(), right.data(), left.size());
+    check_output(left, {1.0f, 2.0f, 3.0f, 4.0f, 0.0f, 0.0f},
+        "automatic mode preserves a non-looping region");
+    check_output(right, left, "center panorama keeps mono samples on both channels");
+    check(engine.active_voices() == 0, "automatic non-looping voice ends at sample end");
+
+    instrument->regions[0].loop_mode = LoopMode::loop_continuous;
+    instrument->regions[0].loop_start = 1;
+    instrument->regions[0].loop_end = 3;
+    engine.set_loop_override(LoopOverride::disabled);
+    engine.set_instrument(instrument.get());
+    engine.note_on(60, 127, 0, 2);
+    std::fill(left.begin(), left.end(), 0.0f);
+    engine.render_add_float(left.data(), nullptr, left.size());
+    check_output(left, {1.0f, 2.0f, 3.0f, 4.0f, 0.0f, 0.0f},
+        "disabled mode overrides continuous SFZ looping");
+    check(engine.active_voices() == 0, "disabled looping allows sample end");
+
+    engine.set_loop_override(LoopOverride::enabled);
+    engine.set_instrument(instrument.get());
+    engine.note_on(60, 127, 0, 3);
+    std::fill(left.begin(), left.end(), 0.0f);
+    engine.render_add_float(left.data(), nullptr, left.size());
+    check_output(left, {1.0f, 2.0f, 3.0f, 2.0f, 3.0f, 2.0f},
+        "enabled mode uses valid existing loop points");
+    check(engine.active_voices() == 1, "forced loop remains active");
+
+    instrument->regions[0].loop_mode = LoopMode::no_loop;
+    instrument->regions[0].loop_start = 0;
+    instrument->regions[0].loop_end = 0;
+    engine.set_instrument(instrument.get());
+    engine.note_on(60, 127, 0, 4);
+    std::fill(left.begin(), left.end(), 0.0f);
+    engine.render_add_float(left.data(), nullptr, left.size());
+    check_output(left, {1.0f, 2.0f, 3.0f, 4.0f, 1.0f, 2.0f},
+        "enabled mode loops the whole sample without loop points");
+
+    instrument->regions[0].loop_start = 99;
+    instrument->regions[0].loop_end = 100;
+    engine.set_instrument(instrument.get());
+    engine.note_on(60, 127, 0, 5);
+    std::fill(left.begin(), left.end(), 0.0f);
+    engine.render_add_float(left.data(), nullptr, 5);
+    check_output(std::vector<float>(left.begin(), left.begin() + 5),
+        {1.0f, 2.0f, 3.0f, 4.0f, 1.0f},
+        "invalid forced loop points fall back to the whole sample");
+
+    instrument->regions[0].loop_mode = LoopMode::one_shot;
+    instrument->regions[0].loop_start = 0;
+    instrument->regions[0].loop_end = 0;
+    engine.set_loop_override(LoopOverride::automatic);
+    engine.set_envelope_offsets(0.0, 0.0);
+    engine.set_instrument(instrument.get());
+    engine.note_on(60, 127, 0, 6);
+    engine.note_off(60, 0, 6);
+    check(engine.active_voices() == 1, "automatic mode preserves one-shot note-off behavior");
+
+    engine.set_loop_override(LoopOverride::enabled);
+    engine.set_envelope_offsets(0.0, 0.5);
+    engine.set_instrument(instrument.get());
+    engine.note_on(60, 127, 0, 7);
+    engine.note_off(60, 0, 7);
+    check(engine.active_voices() == 1, "forced one-shot enters its release");
+    engine.render_add_float(left.data(), right.data(), 4);
+    check(engine.active_voices() == 0, "forced one-shot release cannot loop forever");
+
+    instrument->regions[0].loop_mode = LoopMode::no_loop;
+    engine.set_loop_override(LoopOverride::automatic);
+    engine.set_envelope_offsets(0.0, 0.0);
+    engine.set_panorama(-1.0);
+    engine.set_instrument(instrument.get());
+    engine.note_on(60, 127, 0, 8);
+    std::fill(left.begin(), left.end(), 0.0f);
+    std::fill(right.begin(), right.end(), 0.0f);
+    engine.render_add_float(left.data(), right.data(), 2);
+    check_output(std::vector<float>(left.begin(), left.begin() + 2), {1.0f, 2.0f},
+        "hard left keeps the left channel");
+    check_output(std::vector<float>(right.begin(), right.begin() + 2), {0.0f, 0.0f},
+        "hard left mutes the right channel");
+
+    engine.set_panorama(1.0);
+    engine.set_instrument(instrument.get());
+    engine.note_on(60, 127, 0, 9);
+    std::fill(left.begin(), left.end(), 0.0f);
+    std::fill(right.begin(), right.end(), 0.0f);
+    engine.render_add_float(left.data(), right.data(), 2);
+    check_output(std::vector<float>(left.begin(), left.begin() + 2), {0.0f, 0.0f},
+        "hard right mutes the left channel");
+    check_output(std::vector<float>(right.begin(), right.begin() + 2), {1.0f, 2.0f},
+        "hard right keeps the right channel");
+
+    engine.set_panorama(-0.5);
+    engine.set_instrument(instrument.get());
+    engine.note_on(60, 127, 0, 10);
+    std::fill(left.begin(), left.end(), 0.0f);
+    std::fill(right.begin(), right.end(), 0.0f);
+    engine.render_add_float(left.data(), right.data(), 1);
+    check(left[0] == 1.0f && right[0] == 0.5f,
+        "intermediate panorama attenuates only the opposite channel");
+}
+
+void test_forced_loop_crossfade() {
+    std::vector<float> values(40, 0.0f);
+    for (std::size_t i = 30; i < values.size(); ++i)
+        values[i] = static_cast<float>(i - 30) / 9.0f;
+    auto sample = make_sample(values, 1000);
+    auto instrument = make_instrument(sample);
+    SamplerEngine engine;
+    engine.set_sample_rate(1000);
+    engine.set_loop_override(LoopOverride::enabled);
+    engine.set_instrument(instrument.get());
+    engine.note_on(60, 127, 0, 1);
+    std::vector<float> left(41, 0.0f);
+    std::vector<float> right(41, 0.0f);
+    engine.render_add_float(left.data(), right.data(), left.size());
+    const double pi = std::acos(-1.0);
+    check(std::abs(left[30]) < 0.0001f, "crossfade starts without an additional jump");
+    check(std::abs(left[35] - (5.0 / 9.0) * std::cos(0.5 * pi / 2.0)) < 0.0001,
+        "crossfade attenuates the loop tail with an equal-power curve");
+    check(std::abs(left[39] - std::cos(0.9 * pi / 2.0)) < 0.0001,
+        "crossfade reaches the loop boundary smoothly");
+    check(std::abs(left[40]) < 0.0001f && std::abs(left[40] - left[39]) < 0.2f,
+        "wrapped loop no longer jumps from full tail level to the head");
+    check(left == right, "crossfade preserves centered stereo output");
+    check(engine.active_voices() == 1 && std::abs(engine.voice_info(0).position - 11.0) < 0.0001,
+        "crossfade wrap continues at the overlapped loop position");
+
+    instrument->regions[0].loop_mode = LoopMode::loop_continuous;
+    engine.set_loop_override(LoopOverride::automatic);
+    engine.set_instrument(instrument.get());
+    engine.note_on(60, 127, 0, 2);
+    std::fill(left.begin(), left.end(), 0.0f);
+    engine.render_add_float(left.data(), nullptr, left.size());
+    check(std::abs(left[39] - 1.0f) < 0.0001f && std::abs(left[40]) < 0.0001f,
+        "automatic mode keeps the original SFZ loop behavior");
+
+    auto short_sample = make_sample(std::vector<float>{1.0f, 2.0f, 3.0f}, 1000);
+    auto short_instrument = make_instrument(short_sample);
+    engine.set_loop_override(LoopOverride::enabled);
+    engine.set_instrument(short_instrument.get());
+    engine.note_on(60, 127, 0, 3);
+    std::vector<float> short_output(6, 0.0f);
+    engine.render_add_float(short_output.data(), nullptr, short_output.size());
+    check_output(short_output, {1.0f, 2.0f, 3.0f, 1.0f, 2.0f, 3.0f},
+        "very short loops bypass crossfade and retain their original wrapping");
+}
+
 }
 
 int main() {
     test_wav_and_sfz();
+    test_embedded_wav_loops();
     test_includes();
     test_header_scopes();
     test_round_robin();
     test_envelope_and_end();
     test_loop_and_voice_limit();
+    test_loop_override_and_panorama();
+    test_forced_loop_crossfade();
     if (failures != 0) {
         std::cerr << failures << " test(s) failed\n";
         return 1;

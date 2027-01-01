@@ -43,6 +43,33 @@ void tag(std::vector<std::uint8_t>& data, const char* value) {
     data.insert(data.end(), value, value + 4);
 }
 
+void set_u32(std::vector<std::uint8_t>& data, std::size_t offset, std::uint32_t value) {
+    for (int index = 0; index < 4; ++index)
+        data[offset + index] = static_cast<std::uint8_t>(value >> (index * 8));
+}
+
+std::vector<std::uint8_t> with_smpl(std::vector<std::uint8_t> data, std::uint32_t type,
+                                    std::uint32_t start, std::uint32_t end,
+                                    std::uint32_t count = 1, bool header_only = false) {
+    std::vector<std::uint8_t> payload(36, 0);
+    set_u32(payload, 28, count);
+    if (count > 0 && !header_only) {
+        payload.resize(60, 0);
+        set_u32(payload, 40, type);
+        set_u32(payload, 44, start);
+        set_u32(payload, 48, end);
+    }
+    std::vector<std::uint8_t> chunk;
+    tag(chunk, "smpl");
+    u32(chunk, static_cast<std::uint32_t>(payload.size()));
+    chunk.insert(chunk.end(), payload.begin(), payload.end());
+    if ((payload.size() & 1u) != 0)
+        chunk.push_back(0);
+    data.insert(data.begin() + 12, chunk.begin(), chunk.end());
+    set_u32(data, 4, static_cast<std::uint32_t>(data.size() - 8));
+    return data;
+}
+
 void write_file(const std::filesystem::path& path, const std::vector<std::uint8_t>& data) {
     std::ofstream output(path, std::ios::binary);
     output.write(reinterpret_cast<const char*>(data.data()), static_cast<std::streamsize>(data.size()));
@@ -177,6 +204,51 @@ void test_extensible_and_chunks() {
     check(odd_sample != nullptr && odd_sample->frames() == 2, "odd-sized chunks use padding");
 }
 
+void test_embedded_loop_metadata() {
+    const auto directory = std::filesystem::temp_directory_path() / "anachronaut-wav-format-tests";
+    const std::vector<std::uint8_t> samples(16, 0);
+    const auto base = wav_bytes(1, 16, 1, 44100, samples);
+    std::string error;
+
+    const auto forward_path = directory / "embedded-forward.wav";
+    write_file(forward_path, with_smpl(base, 0, 2, 5));
+    const auto forward = load_wav_sample(forward_path, error);
+    check(forward != nullptr && forward->has_embedded_loop &&
+        forward->embedded_loop_start == 2 && forward->embedded_loop_end_exclusive == 6,
+        "forward smpl loop uses inclusive end converted to exclusive boundary");
+
+    const auto clamped_path = directory / "embedded-clamped.wav";
+    write_file(clamped_path, with_smpl(base, 0, 2, 99));
+    const auto clamped = load_wav_sample(clamped_path, error);
+    check(clamped != nullptr && clamped->has_embedded_loop &&
+        clamped->embedded_loop_start == 2 && clamped->embedded_loop_end_exclusive == 8,
+        "embedded loop end is clamped to the WAV frame count");
+
+    const auto backward_path = directory / "embedded-backward.wav";
+    write_file(backward_path, with_smpl(base, 2, 2, 5));
+    const auto backward = load_wav_sample(backward_path, error);
+    check(backward != nullptr && !backward->has_embedded_loop,
+        "unsupported backward loops are ignored");
+
+    const auto invalid_path = directory / "embedded-invalid.wav";
+    write_file(invalid_path, with_smpl(base, 0, 7, 2));
+    const auto invalid = load_wav_sample(invalid_path, error);
+    check(invalid != nullptr && !invalid->has_embedded_loop,
+        "invalid embedded loop ranges are ignored");
+
+    const auto zero_path = directory / "embedded-zero.wav";
+    write_file(zero_path, with_smpl(base, 0, 0, 0, 0));
+    const auto zero = load_wav_sample(zero_path, error);
+    check(zero != nullptr && !zero->has_embedded_loop,
+        "zero smpl loop count leaves the sample non-looping");
+
+    const auto truncated_path = directory / "embedded-truncated.wav";
+    write_file(truncated_path, with_smpl(base, 0, 2, 5, 1, true));
+    const auto truncated = load_wav_sample(truncated_path, error);
+    check(truncated != nullptr && !truncated->has_embedded_loop,
+        "truncated smpl loop records are ignored safely");
+}
+
 void test_malformed_and_unsupported() {
     const auto directory = std::filesystem::temp_directory_path() / "anachronaut-wav-format-tests";
     std::string error;
@@ -214,6 +286,7 @@ int main() {
     test_pcm32_stereo();
     test_float_formats();
     test_extensible_and_chunks();
+    test_embedded_loop_metadata();
     test_malformed_and_unsupported();
     std::filesystem::remove_all(directory);
     if (failures != 0)
