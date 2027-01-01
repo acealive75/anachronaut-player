@@ -528,7 +528,7 @@ private:
         DeleteObject(brush);
         frame_rect(dc, rect, enabled || hover_velocity_ ? RGB(255, 183, 77) : RGB(70, 70, 78),
             layout.length(enabled ? 2 : 1));
-        draw_text(dc, layout, enabled ? "VELOCITY: AN" : "VELOCITY: AUS", rect, 14,
+        draw_text(dc, layout, enabled ? "Velocity: An" : "Velocity: 127", rect, 14,
             enabled ? RGB(255, 220, 170) : RGB(180, 180, 190), true, DT_CENTER);
     }
 
