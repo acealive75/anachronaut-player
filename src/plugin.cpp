@@ -448,6 +448,8 @@ void Plugin::handle_engine_note_on(int key, int velocity, int channel, int note_
         release_latched_key(key);
         return;
     }
+    if (!velocity_enabled_.load(std::memory_order_acquire))
+        velocity = 127;
     engine_.note_on(key, velocity, channel, note_id);
     if (latch)
         key_latched_[key].store(true, std::memory_order_release);
@@ -1012,6 +1014,15 @@ void Plugin::set_latch_enabled(bool enabled) noexcept {
     latch_enabled_.store(enabled, std::memory_order_release);
     if (!enabled)
         latch_release_requested_.store(true, std::memory_order_release);
+    notify_editor();
+}
+
+bool Plugin::velocity_enabled() const noexcept {
+    return velocity_enabled_.load(std::memory_order_acquire);
+}
+
+void Plugin::set_velocity_enabled(bool enabled) noexcept {
+    velocity_enabled_.store(enabled, std::memory_order_release);
     notify_editor();
 }
 
