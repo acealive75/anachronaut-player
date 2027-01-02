@@ -2,6 +2,8 @@
 
 Anachronaut Player ist ein natives CLAP-Instrument für Windows 11 und REAPER 7. Die erste Version spielt SFZ-Instrumente mit WAV-Samples ab, unterstützt Round Robin und bietet Attack-/Release-, Loop-, Panorama- und Volume-Regler in einem schlichten dunklen Orange-Design. Die kompakte **840 × 620 Pixel** große Oberfläche enthält eine mausspielbare Klaviatur und einen horizontalen Output-Meter.
 
+![Anachronaut Player mit SFZ-Ladefunktion, Reglern und Klaviatur](docs/Anachronaut-GUI.png)
+
 **SF2 ist in dieser Version nicht enthalten.** Es handelt sich außerdem um einen bewusst begrenzten SFZ-Player, nicht um eine vollständige Implementierung jedes SFZ-Opcodes.
 
 ## Funktionen der ersten Version
@@ -114,6 +116,10 @@ Nach einem Merge in `main` kannst du statt des Branches einfach den Standardbran
 K:\plugin-work\anachronaut-player\build-release\Release\Anachronaut.clap
 ```
 
+## Windows-Release-Paket
+
+Die GitHub-Actions erzeugen unter Windows ein ZIP mit `Anachronaut.clap`, dieser README sowie `LICENSE.txt`, `CLAP-LICENSE.txt` und `THIRD_PARTY_NOTICES.md`. Das Paket enthält **keine SFZ-Instrumente und keine WAV-Samples**. Der GUI-Screenshot liegt unter `docs/Anachronaut-GUI.png` und kann auch auf der Release-Seite verwendet werden.
+
 ## Installation für REAPER
 
 Beende REAPER vor dem Kopieren vollständig. Danach im gleichen Entwickler-Eingabefenster:
@@ -146,6 +152,10 @@ Unter Linux ist die Oberfläche bewusst nur ein Stub; der Windows-Build enthält
 
 Ein offizieller `clap-validator`-Lauf und ein praktischer Test in deiner REAPER-Installation sind separat durchzuführen. Die automatisierten Tests ersetzen diesen Praxis-Test nicht.
 
-## Drittanbieter
+## Lizenz und Drittanbieter
 
-Das CLAP SDK 1.2.2 steht unter der MIT-Lizenz. Siehe `THIRD_PARTY_NOTICES.md` und `CLAP-LICENSE.txt`.
+Der eigene Anachronaut-Code steht unter der **MIT-Lizenz** in `LICENSE.txt`. Du darfst den Code verwenden, kopieren, verändern, in eigene Projekte einbauen, veröffentlichen, weitergeben, unterlizenzieren und verkaufen, solange der Copyright-Hinweis und die Lizenzbedingungen erhalten bleiben.
+
+Das CLAP SDK 1.2.2 steht ebenfalls unter der MIT-Lizenz. Siehe `THIRD_PARTY_NOTICES.md` und `CLAP-LICENSE.txt`.
+
+**Es werden keine SFZ-Instrumente oder WAV-Samples mitgeliefert.** Für von dir geladene SFZ- und WAV-Inhalte gelten die jeweiligen Rechte und Lizenzbedingungen der Instrumentsanbieter.
