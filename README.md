@@ -21,7 +21,7 @@ Anachronaut Player ist ein natives CLAP-Instrument für Windows 11 und REAPER 7.
 - Horizontaler 24-Segmente-Output-Meter nach der polyphonen Summierung und hinter dem Volume-Regler
 - 76-Tasten-Klaviatur (**A0–C7**) mit MIDI-Anzeige, Mausanschlag und Glissando
 - Attack- und Release-Offset in Millisekunden, auch während des Spielens veränderbar
-- Speichern des SFZ-Pfads und der Reglerwerte im REAPER-Projekt über CLAP-State
+- Speichern des SFZ-Pfads und aller sieben Regler-/Schalterwerte im REAPER-Projekt und in FX-Preset-Dateien über CLAP-State
 - Skalierbare Win32-Oberfläche mit Dateidialog
 
 Die Attack-/Release-Regler addieren ihre Zeit zu den Werten aus der SFZ-Datei. `Attack +` reicht von 0 bis 2000 ms, `Release +` von 0 bis 5000 ms. Doppelklick setzt einen Regler auf 0. Das Mausrad verändert ihn um 10.
@@ -42,13 +42,15 @@ Der **horizontale Output-Meter** sitzt im unteren Teil des Volume-Strahls und mi
 
 Die **Klaviatur** umfasst **76 Tasten von A0 bis C7**. Eingehende CLAP- und MIDI-Noten lassen die entsprechende Taste orange beziehungsweise rot aufleuchten. Nach Note-off klingt die Markierung über etwa **180 ms** linear ab. Die Tastatur ist auch mit der Maus spielbar: Ein Klick startet eine Note, Loslassen beendet sie, und Ziehen über die Tasten erzeugt Glissando. Die vertikale Mausposition bestimmt die Velocity. Mausnoten werden über eine Warteschlange sicher im Audio-Thread ausgeführt und spielen das geladene interne Instrument direkt; sie werden **nicht als MIDI-Events in die REAPER-Spur geschrieben**. Beim Loslassen, Verlust der Maus-Capture, Ausblenden oder Schließen des Fensters wird eine offene Mausnote beendet.
 
-Der Schalter **LATCH: AUS/EIN** im Kopfbereich aktiviert ein Toggle-Latch. Bei aktiviertem Latch startet das erste Note-on eine Note, die nach dem physischen Note-off weiterklingt. Ein erneutes Note-on derselben Taste löst sie. Das gilt für CLAP-, MIDI- und Mausnoten. Das Ausschalten des Schalters gibt alle gelatchten Noten frei; All-Notes-Off, Transport-Sprünge, Reset und Stoppen räumen den Latch-Zustand ebenfalls auf. Die Schalterstellung ist nur eine GUI-Einstellung und wird nicht im Projekt-State gespeichert oder automatisiert.
+Der Schalter **LATCH: AUS/EIN** im Kopfbereich aktiviert ein Toggle-Latch. Bei aktiviertem Latch startet das erste Note-on eine Note, die nach dem physischen Note-off weiterklingt. Ein erneutes Note-on derselben Taste löst sie. Das gilt für CLAP-, MIDI- und Mausnoten. Das Ausschalten des Schalters gibt alle gelatchten Noten frei; All-Notes-Off, Transport-Sprünge, Reset und Stoppen räumen den Latch-Zustand ebenfalls auf. Die Schalterstellung ist als **CLAP-Parameter ID 6** automatisierbar und wird zusammen mit den übrigen Einstellungen im DAW-Projekt und in FX-Preset-Dateien gespeichert. Die momentan gelatchten Noten selbst werden nicht als Performance-Zustand gespeichert.
 
-Der direkt danebenstehende Schalter hat die Auswahl **Velocity: An** und **Velocity: 127**. **Velocity: An** ist die Standardeinstellung und lässt die eingehende Anschlagstärke einschließlich der SFZ-Velocity-Layer unverändert. Bei **Velocity: 127** erhält jede neue CLAP-, MIDI- und Mausnote feste Velocity **127**; dadurch werden auch stets die für volle Velocity vorgesehenen Layer ausgewählt. Bereits klingende Noten werden beim Umschalten nicht verändert. Auch diese Schalterstellung ist nur eine GUI-Einstellung und wird nicht im Projekt-State gespeichert oder automatisiert.
+Der direkt danebenstehende Schalter hat die Auswahl **Velocity: An** und **Velocity: 127**. **Velocity: An** ist die Standardeinstellung und lässt die eingehende Anschlagstärke einschließlich der SFZ-Velocity-Layer unverändert. Bei **Velocity: 127** erhält jede neue CLAP-, MIDI- und Mausnote feste Velocity **127**; dadurch werden auch stets die für volle Velocity vorgesehenen Layer ausgewählt. Bereits klingende Noten werden beim Umschalten nicht verändert. Auch diese Schalterstellung ist als **CLAP-Parameter ID 7** automatisierbar und wird zusammen mit den übrigen Einstellungen im DAW-Projekt und in FX-Preset-Dateien gespeichert.
 
 **Sustain (CC64)** hält Noten nach dem Loslassen der Taste, solange das Pedal gedrückt ist. **Sostenuto (CC66)** erfasst dagegen nur die Noten, die im Moment des Pedaldrucks bereits gehalten werden; später gespielte Noten werden nicht mit erfasst. Werte ab 64 gelten als gedrückt, kleinere Werte als losgelassen. Beide Pedale arbeiten pro MIDI-Kanal unabhängig. Die Lampen **SUSTAIN** und **SOSTENUTO** rechts über der Klaviatur zeigen an, ob das jeweilige Pedal auf mindestens einem Kanal gedrückt ist. All-Notes-Off beendet die aktuellen Stimmen; die Anzeige eines physisch noch gedrückten Pedals bleibt bis zu seinem Loslassen bestehen. Stop und Reset löschen die Pedal-Anzeigen. Pedal- und Latch-Haltefunktionen können sich überlagern; eine Note wird freigegeben, wenn keine Haltefunktion mehr aktiv ist. Pedalzustände werden nicht im Projekt-State gespeichert oder automatisiert.
 
-Loop-Modus, Panorama und Volume lassen sich wie die anderen Regler über CLAP automatisieren und werden zusammen mit dem SFZ-Pfad im REAPER-Projekt gespeichert. Der aktuelle State verwendet **Version 3**. Projekt-Stände der Versionen 1 und 2 bleiben lesbar und verwenden für Volume standardmäßig **0 dB**.
+Attack, Release, Loop-Modus, Panorama, Volume, Latch und Velocity lassen sich über CLAP automatisieren. Alle sieben Einstellungen werden zusammen mit dem SFZ-Pfad im REAPER-Projekt und beim Speichern eines FX-Presets über denselben CLAP-State gespeichert. Der aktuelle State verwendet **Version 4** mit einem 68-Byte-Header plus Pfadtext. Projekt-Stände und Presets der Versionen 1–3 bleiben lesbar; für die damals noch nicht vorhandenen Schalter gelten **Latch = Aus** und **Velocity = An**.
+
+Beim Laden einer anderen SFZ-Datei bleiben **alle sieben Einstellungen unverändert**. Es werden nur das Instrument und sein gespeicherter Pfad gewechselt. Das gilt sowohl für direktes Laden als auch für einen Ladevorgang, der einen Audio-Neustart des Plug-ins erfordert.
 
 ## Unterstützte WAV-Formate
 
@@ -79,7 +81,7 @@ Unbekannte Opcodes werden nicht ausgewertet. `#include` wird bis zu 32 Ebenen ti
 
 Beim Laden während der Audio-Wiedergabe wird ein Neustart des Plug-ins beim Host angefordert. Das ist notwendig, damit die Sample-Daten nicht gleichzeitig vom Audio-Thread und vom Lade-Thread verändert werden. In REAPER kann dabei kurz die Wiedergabe unterbrochen werden.
 
-Der gespeicherte Projekt-State enthält den **Pfad** zur SFZ-Datei, nicht die Samples selbst. Verschiebst du SFZ oder WAV-Dateien, muss der Pfad im Projekt entsprechend wieder stimmen.
+Der gespeicherte Projekt-State und das FX-Preset enthalten den **Pfad** zur SFZ-Datei, nicht die Samples selbst. Verschiebst du SFZ oder WAV-Dateien, muss der Pfad im Projekt beziehungsweise Preset entsprechend wieder stimmen.
 
 ## Voraussetzungen unter Windows 11
 
@@ -100,7 +102,7 @@ Beim ersten CMake-Lauf wird das CLAP SDK 1.2.2 automatisch heruntergeladen. Daf�
 cd /d K:\plugin-work
 git clone https://github.com/acealive75/anachronaut-player.git
 cd /d K:\plugin-work\anachronaut-player
-git checkout vibe/wheel-steps-53d9b8
+git checkout vibe/settings-state-53d9b8
 cmake -S . -B build-release -A x64
 cmake --build build-release --config Release --parallel
 ctest --test-dir build-release -C Release --output-on-failure
@@ -138,7 +140,7 @@ C:\Users\<dein-benutzername>\AppData\Local\Programs\Common\CLAP\Anachronaut.clap
 
 ## Tests und Entwicklung
 
-Die Tests decken den SFZ-Parser, WAV-Formate und eingebettete WAV-Loops, Round Robin, Loops, Loop-Übersteuerung und Loop-Überblendung, Panorama, **Volume nach der polyphonen Summierung**, Hüllkurven, Stimmenbegrenzung, CLAP-Metadaten, Mausrad-Schrittweiten, MIDI-/CLAP-Noten, **Velocity-Override für CLAP, MIDI und Maus einschließlich Layer-Auswahl**, **Sustain und Sostenuto einschließlich Kanaltrennung und GUI-Anzeigen**, sample-genaue Verarbeitung, aktuelle und ältere Projekt-Stände sowie Parameter-Übertragung ab. Für die Oberfläche werden die **840 × 620 Pixel**, das Aufleuchten externer Noten, mausgespielte Noten über die Audio-Warteschlange, der **Post-Volume-Meter** und die etwa **180 ms** langen Abklingphasen geprüft.
+Die Tests decken den SFZ-Parser, WAV-Formate und eingebettete WAV-Loops, Round Robin, Loops, Loop-Übersteuerung und Loop-Überblendung, Panorama, **Volume nach der polyphonen Summierung**, Hüllkurven, Stimmenbegrenzung, CLAP-Metadaten, Mausrad-Schrittweiten, MIDI-/CLAP-Noten, **Velocity-Override für CLAP, MIDI und Maus einschließlich Layer-Auswahl**, **Sustain und Sostenuto einschließlich Kanaltrennung und GUI-Anzeigen**, sample-genaue Verarbeitung, Preset-Roundtrips aller sieben Einstellungen, aktuelle und ältere Projekt-Stände (Versionen 1–4), parametererhaltende SFZ-Wechsel mit und ohne Audio-Neustart sowie Parameter-Übertragung ab. Für die Oberfläche werden die **840 × 620 Pixel**, das Aufleuchten externer Noten, mausgespielte Noten über die Audio-Warteschlange, der **Post-Volume-Meter** und die etwa **180 ms** langen Abklingphasen geprüft.
 
 Unter Linux ist die Oberfläche bewusst nur ein Stub; der Windows-Build enthält die echte Win32-Oberfläche. Die GitHub-Actions führen Builds und Tests mit MSVC unter Windows und mit GNU C++ unter Linux aus.
 

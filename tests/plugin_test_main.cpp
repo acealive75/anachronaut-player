@@ -266,7 +266,7 @@ void test_factory_and_metadata() {
     const clap_plugin* plugin = factory->create_plugin(factory, &host, descriptor->id);
     require(plugin != nullptr && plugin->init(plugin), "factory create and init");
     const auto* params = params_for(plugin);
-    require(params != nullptr && params->count(plugin) == 5, "parameter count");
+    require(params != nullptr && params->count(plugin) == 7, "parameter count");
     clap_param_info info{};
     require(params->get_info(plugin, 0, &info) && info.id == 1 && info.max_value == 2000.0, "attack info");
     require(params->get_info(plugin, 1, &info) && info.id == 2 && info.max_value == 5000.0, "release info");
@@ -279,6 +279,17 @@ void test_factory_and_metadata() {
             info.max_value == 12.0 && info.default_value == 0.0 &&
             std::string(info.name) == "Volume" && std::string(info.module) == "Ausgang",
         "volume info");
+    require(params->get_info(plugin, 5, &info) && info.id == 6 && info.min_value == 0.0 &&
+            info.max_value == 1.0 && info.default_value == 0.0 &&
+            (info.flags & CLAP_PARAM_IS_STEPPED) != 0 &&
+            std::string(info.name) == "Latch" && std::string(info.module) == "Spielweise",
+        "latch info");
+    require(params->get_info(plugin, 6, &info) && info.id == 7 && info.min_value == 0.0 &&
+            info.max_value == 1.0 && info.default_value == 1.0 &&
+            (info.flags & CLAP_PARAM_IS_STEPPED) != 0 &&
+            std::string(info.name) == "Velocity" && std::string(info.module) == "Spielweise",
+        "velocity info");
+    require(!params->get_info(plugin, 7, &info), "invalid parameter index");
     char text[64]{};
     require(params->value_to_text(plugin, 1, 12.4, text, sizeof(text)) && std::string(text) == "12 ms", "parameter text");
     require(params->value_to_text(plugin, 3, 0.0, text, sizeof(text)) && std::string(text) == "Auto", "loop auto text");
@@ -290,6 +301,14 @@ void test_factory_and_metadata() {
     require(params->value_to_text(plugin, 4, 50.0, text, sizeof(text)) && std::string(text) == "50 % rechts", "pan right text");
     require(params->value_to_text(plugin, 5, -6.0, text, sizeof(text)) &&
             std::string(text) == "-6.0 dB", "volume text");
+    require(params->value_to_text(plugin, 6, 1.0, text, sizeof(text)) &&
+            std::string(text) == "Ein", "latch on text");
+    require(params->value_to_text(plugin, 6, 0.0, text, sizeof(text)) &&
+            std::string(text) == "Aus", "latch off text");
+    require(params->value_to_text(plugin, 7, 1.0, text, sizeof(text)) &&
+            std::string(text) == "An", "velocity sensitive text");
+    require(params->value_to_text(plugin, 7, 0.0, text, sizeof(text)) &&
+            std::string(text) == "127", "velocity fixed text");
     double value = 0.0;
     require(params->text_to_value(plugin, 1, " 25 ms ", &value) && value == 25.0, "parameter parse");
     require(!params->text_to_value(plugin, 1, "not a number", &value), "invalid parameter parse");
@@ -299,6 +318,12 @@ void test_factory_and_metadata() {
     require(params->text_to_value(plugin, 4, "25 % links", &value) && value == -25.0, "pan left parse");
     require(params->text_to_value(plugin, 4, "Mitte", &value) && value == 0.0, "pan center parse");
     require(params->text_to_value(plugin, 5, "-6.0 dB", &value) && value == -6.0, "volume parse");
+    require(params->text_to_value(plugin, 6, "Ein", &value) && value == 1.0 &&
+            params->text_to_value(plugin, 6, "Aus", &value) && value == 0.0,
+        "latch text parse");
+    require(params->text_to_value(plugin, 7, "An", &value) && value == 1.0 &&
+            params->text_to_value(plugin, 7, "127", &value) && value == 0.0,
+        "velocity text parse");
 
     const auto* audio = static_cast<const clap_plugin_audio_ports*>(plugin->get_extension(plugin, CLAP_EXT_AUDIO_PORTS));
     require(audio != nullptr && audio->count(plugin, true) == 0 && audio->count(plugin, false) == 1, "audio port count");
@@ -327,6 +352,42 @@ void test_wheel_steps() {
     require(coerce_param(ParamId::volume_db,
             param_wheel_step(ParamId::volume_db)) == 0.5,
         "volume accepts fractional wheel steps");
+}
+
+void test_toggle_parameter_automation() {
+    HostContext context;
+    clap_host host = make_host(context);
+    Plugin plugin(&host);
+    require(plugin.init(), "toggle automation plugin init");
+    const clap_plugin* interface = plugin.plugin_interface();
+    const auto* params = params_for(interface);
+    clap_event_param_value event{};
+    event.header.size = sizeof(event);
+    event.header.space_id = CLAP_CORE_EVENT_SPACE_ID;
+    event.header.type = CLAP_EVENT_PARAM_VALUE;
+    InputEvents input;
+    input.events.push_back(&event.header);
+    auto input_interface = input.interface();
+    OutputEvents output;
+    auto output_interface = output.interface();
+    event.param_id = static_cast<clap_id>(ParamId::latch_enabled);
+    event.value = 1.0;
+    params->flush(interface, &input_interface, &output_interface);
+    require(plugin.latch_enabled() && plugin.parameter_value(ParamId::latch_enabled) == 1.0,
+        "host automation enables latch");
+    event.value = 0.0;
+    params->flush(interface, &input_interface, &output_interface);
+    require(!plugin.latch_enabled() && plugin.parameter_value(ParamId::latch_enabled) == 0.0,
+        "host automation disables latch");
+    event.param_id = static_cast<clap_id>(ParamId::velocity_enabled);
+    event.value = 0.0;
+    params->flush(interface, &input_interface, &output_interface);
+    require(!plugin.velocity_enabled() && plugin.parameter_value(ParamId::velocity_enabled) == 0.0,
+        "host automation selects fixed velocity");
+    event.value = 1.0;
+    params->flush(interface, &input_interface, &output_interface);
+    require(plugin.velocity_enabled() && plugin.parameter_value(ParamId::velocity_enabled) == 1.0,
+        "host automation restores velocity sensitivity");
 }
 
 void test_processing_and_state() {
@@ -398,13 +459,15 @@ void test_processing_and_state() {
     plugin.set_parameter_from_gui(ParamId::loop_mode, 1.0);
     plugin.set_parameter_from_gui(ParamId::panorama, -35.0);
     plugin.set_parameter_from_gui(ParamId::volume_db, -6.0);
+    plugin.set_latch_enabled(true);
+    plugin.set_velocity_enabled(false);
     const auto* state = state_for(interface);
     require(state != nullptr, "state extension");
     MemoryStream saved;
     saved.max_chunk = 3;
     auto saved_output = saved.output();
-    require(state->save(interface, &saved_output) && saved.data.size() > 52 &&
-            saved.data[4] == 3, "state save partial writes");
+    require(state->save(interface, &saved_output) && saved.data.size() > 68 &&
+            saved.data[4] == 4, "state save partial writes");
 
     Plugin restored(&host);
     require(restored.init(), "restored init");
@@ -420,7 +483,20 @@ void test_processing_and_state() {
     require(restored.parameter_value(ParamId::loop_mode) == 1.0 &&
             restored.parameter_value(ParamId::panorama) == -35.0, "loop and panorama state restore");
     require(restored.parameter_value(ParamId::volume_db) == -6.0, "volume state restore");
+    require(restored.latch_enabled() && !restored.velocity_enabled() &&
+            restored.parameter_value(ParamId::latch_enabled) == 1.0 &&
+            restored.parameter_value(ParamId::velocity_enabled) == 0.0,
+        "latch and velocity state restore");
     require(std::string(restored.loaded_name()) == "first", "state instrument restore");
+    require(restored.load_sfz_file(second_sfz.string()), "load second SFZ without resetting settings");
+    require(restored.parameter_value(ParamId::attack_offset) == 25.0 &&
+            restored.parameter_value(ParamId::release_offset) == 50.0 &&
+            restored.parameter_value(ParamId::loop_mode) == 1.0 &&
+            restored.parameter_value(ParamId::panorama) == -35.0 &&
+            restored.parameter_value(ParamId::volume_db) == -6.0 &&
+            restored.latch_enabled() && !restored.velocity_enabled() &&
+            std::string(restored.loaded_name()) == "second",
+        "direct SFZ change preserves every setting");
 
     interface->stop_processing(interface);
     interface->deactivate(interface);
@@ -941,6 +1017,8 @@ void test_legacy_state() {
     clap_host host = make_host(context);
     Plugin plugin(&host);
     require(plugin.init(), "legacy state plugin init");
+    plugin.set_latch_enabled(true);
+    plugin.set_velocity_enabled(false);
     const clap_plugin* interface = plugin.plugin_interface();
     MemoryStream saved;
     saved.data.push_back('A');
@@ -961,8 +1039,9 @@ void test_legacy_state() {
         "version one envelope values restore");
     require(plugin.parameter_value(ParamId::loop_mode) == 0.0 &&
             plugin.parameter_value(ParamId::panorama) == 0.0 &&
-            plugin.parameter_value(ParamId::volume_db) == 0.0,
-        "version one state defaults to automatic looping, center panorama and unity volume");
+            plugin.parameter_value(ParamId::volume_db) == 0.0 &&
+            !plugin.latch_enabled() && plugin.velocity_enabled(),
+        "version one restores legacy defaults including latch off and velocity on");
     require(std::string(plugin.loaded_name()) == "first", "version one instrument restore");
 
     MemoryStream version_two;
@@ -977,13 +1056,43 @@ void test_legacy_state() {
     version_two.data.insert(version_two.data.end(), version_two_path.begin(), version_two_path.end());
     Plugin version_two_plugin(&host);
     require(version_two_plugin.init(), "version two plugin init");
+    version_two_plugin.set_latch_enabled(true);
+    version_two_plugin.set_velocity_enabled(false);
     auto version_two_input = version_two.input();
     require(state_for(version_two_plugin.plugin_interface())->load(
         version_two_plugin.plugin_interface(), &version_two_input), "version two state remains readable");
     require(version_two_plugin.parameter_value(ParamId::loop_mode) == 1.0 &&
             version_two_plugin.parameter_value(ParamId::panorama) == -35.0 &&
-            version_two_plugin.parameter_value(ParamId::volume_db) == 0.0,
-        "version two preserves loop and panorama and defaults to unity volume");
+            version_two_plugin.parameter_value(ParamId::volume_db) == 0.0 &&
+            !version_two_plugin.latch_enabled() && version_two_plugin.velocity_enabled(),
+        "version two preserves legacy values and defaults latch off and velocity on");
+
+    MemoryStream version_three;
+    version_three.data = {'A', 'P', 'N', '1'};
+    append_u32(version_three.data, 3);
+    append_double(version_three.data, 12.5);
+    append_double(version_three.data, 30.0);
+    append_double(version_three.data, 1.0);
+    append_double(version_three.data, -35.0);
+    append_double(version_three.data, -6.0);
+    const std::string version_three_path = first_sfz.string();
+    append_u32(version_three.data, static_cast<std::uint32_t>(version_three_path.size()));
+    version_three.data.insert(version_three.data.end(), version_three_path.begin(), version_three_path.end());
+    Plugin version_three_plugin(&host);
+    require(version_three_plugin.init(), "version three plugin init");
+    version_three_plugin.set_latch_enabled(true);
+    version_three_plugin.set_velocity_enabled(false);
+    auto version_three_input = version_three.input();
+    require(state_for(version_three_plugin.plugin_interface())->load(
+        version_three_plugin.plugin_interface(), &version_three_input), "version three state remains readable");
+    require(version_three_plugin.parameter_value(ParamId::attack_offset) == 12.5 &&
+            version_three_plugin.parameter_value(ParamId::release_offset) == 30.0 &&
+            version_three_plugin.parameter_value(ParamId::loop_mode) == 1.0 &&
+            version_three_plugin.parameter_value(ParamId::panorama) == -35.0 &&
+            version_three_plugin.parameter_value(ParamId::volume_db) == -6.0 &&
+            !version_three_plugin.latch_enabled() && version_three_plugin.velocity_enabled() &&
+            std::string(version_three_plugin.loaded_name()) == "first",
+        "version three restores all former values and defaults the new switches");
 }
 
 void test_pending_load_and_parameter_retry() {
@@ -998,6 +1107,13 @@ void test_pending_load_and_parameter_retry() {
     require(interface->activate(interface, 1000.0, 1, 64), "pending activate");
     require(plugin.load_sfz_file(first_sfz.string()), "pending first load");
     require(interface->start_processing(interface), "pending start");
+    plugin.set_parameter_from_gui(ParamId::attack_offset, 25.0);
+    plugin.set_parameter_from_gui(ParamId::release_offset, 50.0);
+    plugin.set_parameter_from_gui(ParamId::loop_mode, 1.0);
+    plugin.set_parameter_from_gui(ParamId::panorama, -35.0);
+    plugin.set_parameter_from_gui(ParamId::volume_db, -6.0);
+    plugin.set_latch_enabled(true);
+    plugin.set_velocity_enabled(false);
     require(plugin.load_sfz_file(second_sfz.string()), "pending second load");
     require(context.restart_requests == 1, "restart requested");
     require(std::string(plugin.status_text()).find("Neustart") != std::string::npos, "pending status");
@@ -1006,7 +1122,17 @@ void test_pending_load_and_parameter_retry() {
     require(interface->activate(interface, 1000.0, 1, 64), "reactivate");
     require(std::string(plugin.loaded_name()) == "second", "pending instrument activated");
     require(interface->start_processing(interface), "pending restart processing");
+    require(plugin.parameter_value(ParamId::attack_offset) == 25.0 &&
+            plugin.parameter_value(ParamId::release_offset) == 50.0 &&
+            plugin.parameter_value(ParamId::loop_mode) == 1.0 &&
+            plugin.parameter_value(ParamId::panorama) == -35.0 &&
+            plugin.parameter_value(ParamId::volume_db) == -6.0 &&
+            plugin.latch_enabled() && !plugin.velocity_enabled(),
+        "pending SFZ change and restart preserve every setting");
 
+    OutputEvents settings_output;
+    auto settings_output_interface = settings_output.interface();
+    params_for(interface)->flush(interface, nullptr, &settings_output_interface);
     OutputEvents output;
     output.failures_before_success = 1;
     auto output_interface = output.interface();
@@ -1045,6 +1171,7 @@ void test_pending_load_and_parameter_retry() {
 int main() {
     test_factory_and_metadata();
     test_wheel_steps();
+    test_toggle_parameter_automation();
     test_processing_and_state();
     test_output_volume();
     test_keyboard_and_meter_decay();

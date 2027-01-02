@@ -887,12 +887,16 @@ public:
                 }
                 self->hover_key_ = -1;
                 if (self->hit_latch_button(point)) {
+                    self->delegate_.begin_parameter_gesture(ParamId::latch_enabled);
                     self->delegate_.set_latch_enabled(!self->delegate_.latch_enabled());
+                    self->delegate_.end_parameter_gesture(ParamId::latch_enabled);
                     self->refresh();
                     return 0;
                 }
                 if (self->hit_velocity_button(point)) {
+                    self->delegate_.begin_parameter_gesture(ParamId::velocity_enabled);
                     self->delegate_.set_velocity_enabled(!self->delegate_.velocity_enabled());
+                    self->delegate_.end_parameter_gesture(ParamId::velocity_enabled);
                     self->refresh();
                     return 0;
                 }
