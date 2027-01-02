@@ -14,10 +14,11 @@
 namespace anachronaut {
 namespace {
 
-constexpr std::uint32_t state_version = 3;
+constexpr std::uint32_t state_version = 4;
 constexpr std::size_t state_header_v1_size = 28;
 constexpr std::size_t state_header_v2_size = 44;
-constexpr std::size_t state_header_size = 52;
+constexpr std::size_t state_header_v3_size = 52;
+constexpr std::size_t state_header_size = 68;
 constexpr std::uint32_t max_state_path = 4096;
 
 bool valid_param(ParamId id) noexcept {
@@ -60,6 +61,13 @@ void append_u32(std::vector<std::uint8_t>& data, std::uint32_t value) {
 void append_u64(std::vector<std::uint8_t>& data, std::uint64_t value) {
     for (int shift = 0; shift < 64; shift += 8)
         data.push_back(static_cast<std::uint8_t>(value >> shift));
+}
+
+void append_double(std::vector<std::uint8_t>& data, double value) {
+    std::uint64_t bits = 0;
+    static_assert(sizeof(bits) == sizeof(value), "unexpected double size");
+    std::memcpy(&bits, &value, sizeof(bits));
+    append_u64(data, bits);
 }
 
 std::uint32_t read_u32(const std::uint8_t* data) noexcept {
@@ -688,6 +696,10 @@ double Plugin::parameter_value(ParamId id) const noexcept {
             return panorama_.load(std::memory_order_acquire);
         case ParamId::volume_db:
             return volume_db_.load(std::memory_order_acquire);
+        case ParamId::latch_enabled:
+            return latch_enabled_.load(std::memory_order_acquire) ? 1.0 : 0.0;
+        case ParamId::velocity_enabled:
+            return velocity_enabled_.load(std::memory_order_acquire) ? 1.0 : 0.0;
     }
     return 0.0;
 }
@@ -711,6 +723,14 @@ void Plugin::apply_parameter(ParamId id, double value) noexcept {
             break;
         case ParamId::volume_db:
             volume_db_.store(value, std::memory_order_release);
+            break;
+        case ParamId::latch_enabled:
+            latch_enabled_.store(value >= 0.5, std::memory_order_release);
+            if (value < 0.5)
+                latch_release_requested_.store(true, std::memory_order_release);
+            break;
+        case ParamId::velocity_enabled:
+            velocity_enabled_.store(value >= 0.5, std::memory_order_release);
             break;
     }
     parameters_dirty_.store(true, std::memory_order_release);
@@ -757,6 +777,14 @@ void Plugin::set_parameter_from_gui(ParamId id, double value) noexcept {
             break;
         case ParamId::volume_db:
             volume_db_.store(value, std::memory_order_release);
+            break;
+        case ParamId::latch_enabled:
+            latch_enabled_.store(value >= 0.5, std::memory_order_release);
+            if (value < 0.5)
+                latch_release_requested_.store(true, std::memory_order_release);
+            break;
+        case ParamId::velocity_enabled:
+            velocity_enabled_.store(value >= 0.5, std::memory_order_release);
             break;
     }
     parameters_dirty_.store(true, std::memory_order_release);
@@ -1011,10 +1039,7 @@ bool Plugin::latch_enabled() const noexcept {
 }
 
 void Plugin::set_latch_enabled(bool enabled) noexcept {
-    latch_enabled_.store(enabled, std::memory_order_release);
-    if (!enabled)
-        latch_release_requested_.store(true, std::memory_order_release);
-    notify_editor();
+    set_parameter_from_gui(ParamId::latch_enabled, enabled ? 1.0 : 0.0);
 }
 
 bool Plugin::velocity_enabled() const noexcept {
@@ -1022,8 +1047,7 @@ bool Plugin::velocity_enabled() const noexcept {
 }
 
 void Plugin::set_velocity_enabled(bool enabled) noexcept {
-    velocity_enabled_.store(enabled, std::memory_order_release);
-    notify_editor();
+    set_parameter_from_gui(ParamId::velocity_enabled, enabled ? 1.0 : 0.0);
 }
 
 bool Plugin::sustain_pedal_active() const noexcept {
@@ -1073,7 +1097,7 @@ bool Plugin::params_get_info_entry(const clap_plugin* plugin, std::uint32_t inde
     *info = clap_param_info{};
     info->id = static_cast<clap_id>(id);
     info->flags = CLAP_PARAM_IS_AUTOMATABLE | CLAP_PARAM_REQUIRES_PROCESS;
-    if (id == ParamId::loop_mode)
+    if (id == ParamId::loop_mode || is_toggle_param(id))
         info->flags |= CLAP_PARAM_IS_STEPPED;
     info->cookie = nullptr;
     copy_text(info->name, sizeof(info->name), param_name(id));
@@ -1099,6 +1123,14 @@ bool Plugin::params_value_to_text_entry(const clap_plugin* plugin, clap_id id, d
     if (from(plugin) == nullptr || out == nullptr || capacity == 0 || !valid_param(param))
         return false;
     value = coerce_param(param, value);
+    if (param == ParamId::latch_enabled) {
+        copy_text(out, capacity, value >= 0.5 ? "Ein" : "Aus");
+        return true;
+    }
+    if (param == ParamId::velocity_enabled) {
+        copy_text(out, capacity, value >= 0.5 ? "An" : "127");
+        return true;
+    }
     if (param == ParamId::loop_mode) {
         switch (static_cast<int>(value)) {
             case 1: copy_text(out, capacity, "Ein"); break;
@@ -1133,6 +1165,26 @@ bool Plugin::params_text_to_value_entry(const clap_plugin* plugin, clap_id id,
         ++text;
     if (*text == '\0')
         return false;
+    if (param == ParamId::latch_enabled) {
+        if (text_equals(text, "ein") || text_equals(text, "an") || text_equals(text, "on")) {
+            *value = 1.0;
+            return true;
+        }
+        if (text_equals(text, "aus") || text_equals(text, "off")) {
+            *value = 0.0;
+            return true;
+        }
+    }
+    if (param == ParamId::velocity_enabled) {
+        if (text_equals(text, "an") || text_equals(text, "ein") || text_equals(text, "on")) {
+            *value = 1.0;
+            return true;
+        }
+        if (text_equals(text, "127") || text_equals(text, "aus") || text_equals(text, "off")) {
+            *value = 0.0;
+            return true;
+        }
+    }
     if (param == ParamId::loop_mode) {
         if (text_equals(text, "auto")) {
             *value = 0.0;
@@ -1267,23 +1319,8 @@ bool Plugin::state_save_entry(const clap_plugin* plugin, const clap_ostream* str
         data.push_back('N');
         data.push_back('1');
         append_u32(data, state_version);
-        const double attack = self->parameter_value(ParamId::attack_offset);
-        const double release = self->parameter_value(ParamId::release_offset);
-        const double loop = self->parameter_value(ParamId::loop_mode);
-        const double panorama = self->parameter_value(ParamId::panorama);
-        const double volume = self->parameter_value(ParamId::volume_db);
-        std::uint64_t bits = 0;
-        static_assert(sizeof(bits) == sizeof(attack), "unexpected double size");
-        std::memcpy(&bits, &attack, sizeof(bits));
-        append_u64(data, bits);
-        std::memcpy(&bits, &release, sizeof(bits));
-        append_u64(data, bits);
-        std::memcpy(&bits, &loop, sizeof(bits));
-        append_u64(data, bits);
-        std::memcpy(&bits, &panorama, sizeof(bits));
-        append_u64(data, bits);
-        std::memcpy(&bits, &volume, sizeof(bits));
-        append_u64(data, bits);
+        for (std::uint32_t index = 0; index < param_count; ++index)
+            append_double(data, self->parameter_value(param_id_from_index(index)));
         append_u32(data, static_cast<std::uint32_t>(path.size()));
         data.insert(data.end(), path.begin(), path.end());
         return write_all(stream, data.data(), data.size());
@@ -1307,6 +1344,8 @@ bool Plugin::state_load_entry(const clap_plugin* plugin, const clap_istream* str
             header_size = state_header_v1_size;
         else if (version == 2)
             header_size = state_header_v2_size;
+        else if (version == 3)
+            header_size = state_header_v3_size;
         else if (version == state_version)
             header_size = state_header_size;
         else
@@ -1319,6 +1358,8 @@ bool Plugin::state_load_entry(const clap_plugin* plugin, const clap_istream* str
         double loop = param_default(ParamId::loop_mode);
         double panorama = param_default(ParamId::panorama);
         double volume = param_default(ParamId::volume_db);
+        double latch = param_default(ParamId::latch_enabled);
+        double velocity = param_default(ParamId::velocity_enabled);
         std::memcpy(&attack, &bits, sizeof(attack));
         bits = read_u64(header.data() + 16);
         std::memcpy(&release, &bits, sizeof(release));
@@ -1335,7 +1376,15 @@ bool Plugin::state_load_entry(const clap_plugin* plugin, const clap_istream* str
             } else {
                 bits = read_u64(header.data() + 40);
                 std::memcpy(&volume, &bits, sizeof(volume));
-                path_size = read_u32(header.data() + 48);
+                if (version == 3) {
+                    path_size = read_u32(header.data() + 48);
+                } else {
+                    bits = read_u64(header.data() + 48);
+                    std::memcpy(&latch, &bits, sizeof(latch));
+                    bits = read_u64(header.data() + 56);
+                    std::memcpy(&velocity, &bits, sizeof(velocity));
+                    path_size = read_u32(header.data() + 64);
+                }
             }
         }
         if (path_size > max_state_path)
@@ -1350,6 +1399,8 @@ bool Plugin::state_load_entry(const clap_plugin* plugin, const clap_istream* str
         self->loop_mode_.store(coerce_param(ParamId::loop_mode, loop), std::memory_order_release);
         self->panorama_.store(coerce_param(ParamId::panorama, panorama), std::memory_order_release);
         self->volume_db_.store(coerce_param(ParamId::volume_db, volume), std::memory_order_release);
+        self->apply_parameter(ParamId::latch_enabled, latch);
+        self->apply_parameter(ParamId::velocity_enabled, velocity);
         self->parameters_dirty_.store(true, std::memory_order_release);
         if (!path.empty() && !self->load_sfz_file(path))
             return false;
